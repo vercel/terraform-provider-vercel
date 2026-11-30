@@ -161,7 +161,7 @@ OIDC federation policies allow trusted external workloads to exchange an OIDC to
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIfConfigured(), stringplanmodifier.UseNonNullStateForUnknown()},
 			},
 			"client": schema.StringAttribute{
-				Description:   "The application whose access tokens this policy permits the workload to obtain. Valid values are `turborepo`, `vercel`, and `vcr` (Vercel Container Registry).",
+				Description:   "The application receiving access: `vercel` (Vercel CLI), `turborepo` (Turborepo CLI), or `vcr` (Vercel Container Registry).",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				Validators: []validator.String{

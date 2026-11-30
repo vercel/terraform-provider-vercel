@@ -90,7 +90,7 @@ resource "vercel_oidc_federation_policy" "vcr_github_actions" {
 ### Required
 
 - `claims` (Attributes List) OIDC claims that must all match for a token to be exchanged. (see [below for nested schema](#nestedatt--claims))
-- `client` (String) The application whose access tokens this policy permits the workload to obtain. Valid values are `turborepo`, `vercel`, and `vcr` (Vercel Container Registry).
+- `client` (String) The application receiving access: `vercel` (Vercel CLI), `turborepo` (Turborepo CLI), or `vcr` (Vercel Container Registry).
 - `issuer_url` (String) The HTTPS issuer URL in OIDC tokens recognized by this policy.
 
 ### Optional
