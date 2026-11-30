@@ -16,9 +16,13 @@ import (
 func TestAcc_OIDCFederationPolicyResource(t *testing.T) {
 	clientName := os.Getenv("VERCEL_TERRAFORM_TESTING_OIDC_CLIENT")
 	if clientName == "" {
-		t.Skip("VERCEL_TERRAFORM_TESTING_OIDC_CLIENT must identify an OIDC-federation-enabled CLI client")
+		t.Skip("VERCEL_TERRAFORM_TESTING_OIDC_CLIENT must identify an OIDC-federation-enabled client")
 	}
 
+	permission := "read-write:remote-cache"
+	if clientName == "vcr" {
+		permission = "read-write:vcr"
+	}
 	name := acctest.RandString(16)
 	resourceName := "vercel_oidc_federation_policy.test"
 	resource.Test(t, resource.TestCase{
@@ -26,7 +30,7 @@ func TestAcc_OIDCFederationPolicyResource(t *testing.T) {
 		CheckDestroy:             testCheckOIDCFederationPolicyDeleted(testClient(t), resourceName),
 		Steps: []resource.TestStep{
 			{
-				Config: cfg(testAccOIDCFederationPolicyConfig(clientName, name, false)),
+				Config: cfg(testAccOIDCFederationPolicyConfig(clientName, name, permission, false)),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testCheckOIDCFederationPolicyExists(testClient(t), resourceName),
 					resource.TestCheckResourceAttrSet(resourceName, "id"),
@@ -34,7 +38,7 @@ func TestAcc_OIDCFederationPolicyResource(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "name", "test-acc-"+name),
 					resource.TestCheckResourceAttr(resourceName, "issuer_url", "https://token.actions.githubusercontent.com"),
 					resource.TestCheckResourceAttr(resourceName, "claims.#", "2"),
-					resource.TestCheckTypeSetElemAttr(resourceName, "permissions.*", "read-write:remote-cache"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "permissions.*", permission),
 				),
 			},
 			{
@@ -44,7 +48,7 @@ func TestAcc_OIDCFederationPolicyResource(t *testing.T) {
 				ImportStateIdFunc: oidcFederationPolicyImportID(resourceName),
 			},
 			{
-				Config: cfg(testAccOIDCFederationPolicyConfig(clientName, name, true)),
+				Config: cfg(testAccOIDCFederationPolicyConfig(clientName, name, permission, true)),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testCheckOIDCFederationPolicyExists(testClient(t), resourceName),
 					resource.TestCheckResourceAttr(resourceName, "name", "test-acc-"+name+"-updated"),
@@ -95,7 +99,7 @@ func testCheckOIDCFederationPolicyDeleted(testClient *client.Client, resourceNam
 	}
 }
 
-func testAccOIDCFederationPolicyConfig(clientName, name string, updated bool) string {
+func testAccOIDCFederationPolicyConfig(clientName, name, permission string, updated bool) string {
 	policyName := "test-acc-" + name
 	if updated {
 		policyName += "-updated"
@@ -117,10 +121,10 @@ resource "vercel_oidc_federation_policy" "test" {
     }
   ]
 
-  permissions = ["read-write:remote-cache"]
+  permissions = [%[4]q]
   resources = {
     project_ids = ["*"]
   }
 }
-`, policyName, clientName, name)
+`, policyName, clientName, name, permission)
 }
