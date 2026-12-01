@@ -116,6 +116,49 @@ func TestProjectImportPasswordProtectionUpdate(t *testing.T) {
 	}
 }
 
+func TestProjectImportGitProviderOptions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/v10/projects/prj_123" {
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL)
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprint(w, `{"id":"prj_123","name":"example","accountId":"team_123","nodeVersion":"22.x",
+			"gitProviderOptions":{"requireVerifiedCommits":false,"createDeployments":"enabled",
+				"disableRepositoryDispatchEvents":true,
+				"consolidatedGitCommitStatus":{"enabled":true,"propagateFailures":false}}}`)
+	}))
+	defer server.Close()
+
+	ctx := context.Background()
+	r := &projectResource{client: client.New("test").WithBaseURL(server.URL)}
+	var schemaResp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+	resp := resource.ImportStateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+	r.ImportState(ctx, resource.ImportStateRequest{ID: "prj_123"}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+
+	var got types.Object
+	if diags := resp.State.GetAttribute(ctx, path.Root("git_provider_options"), &got); diags.HasError() {
+		t.Fatal(diags)
+	}
+	want := types.ObjectValueMust(gitProviderOptionsAttrType.AttrTypes, map[string]attr.Value{
+		"require_verified_commits":   types.BoolValue(false),
+		"create_deployments":         types.BoolValue(true),
+		"repository_dispatch_events": types.BoolValue(false),
+		"git_commit_status":          types.BoolNull(),
+		"consolidated_git_commit_status": types.ObjectValueMust(consolidatedGitCommitStatusAttrType.AttrTypes, map[string]attr.Value{
+			"enabled":            types.BoolValue(true),
+			"propagate_failures": types.BoolValue(false),
+		}),
+	})
+	if !got.Equal(want) {
+		t.Errorf("imported Git options = %s, want %s", got, want)
+	}
+}
+
 func TestProjectImportTeamOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
