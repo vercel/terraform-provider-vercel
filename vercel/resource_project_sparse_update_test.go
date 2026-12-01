@@ -34,6 +34,7 @@ func TestProjectSparseUpdate(t *testing.T) {
 		{name: "build machine only", changes: map[string]attr.Value{"build_machine_type": types.StringValue("enhanced")}, want: `{"resourceConfig":{"buildMachineType":"enhanced"}}`},
 		{name: "Git provider child only", changes: map[string]attr.Value{"git_provider_options.git_commit_status": types.BoolValue(false)}, want: `{"gitProviderOptions":{"gitCommitStatus":false}}`},
 		{name: "inverse Git provider child", changes: map[string]attr.Value{"git_provider_options.repository_dispatch_events": types.BoolValue(false)}, want: `{"gitProviderOptions":{"disableRepositoryDispatchEvents":true}}`},
+		{name: "unconfigured Git options survive rename", changes: map[string]attr.Value{"name": types.StringValue("renamed"), "git_provider_options": types.ObjectUnknown(gitProviderOptionsAttrType.AttrTypes)}, want: `{"name":"renamed"}`},
 		{name: "unknown settings omitted", changes: map[string]attr.Value{"name": types.StringValue("renamed"), "build_command": types.StringUnknown(), "git_lfs": types.BoolUnknown()}, want: `{"name":"renamed"}`},
 		{name: "region order is unchanged", changes: map[string]attr.Value{"name": types.StringValue("renamed"), "resource_config.function_default_regions": types.SetValueMust(types.StringType, []attr.Value{types.StringValue("sfo1"), types.StringValue("iad1")})}, want: `{"name":"renamed"}`},
 		{name: "computed region alias is unknown", changes: map[string]attr.Value{"name": types.StringValue("renamed"), "serverless_function_region": types.StringUnknown()}, want: `{"name":"renamed"}`},
@@ -78,17 +79,6 @@ func TestProjectSparseUpdate(t *testing.T) {
 			if imported.Diagnostics.HasError() {
 				t.Fatal(imported.Diagnostics)
 			}
-			// Git provider options are only read when this block is managed.
-			gitOptions := types.ObjectValueMust(gitProviderOptionsAttrType.AttrTypes, map[string]attr.Value{
-				"require_verified_commits":       types.BoolValue(true),
-				"create_deployments":             types.BoolValue(true),
-				"repository_dispatch_events":     types.BoolValue(true),
-				"git_commit_status":              types.BoolValue(true),
-				"consolidated_git_commit_status": types.ObjectNull(consolidatedGitCommitStatusAttrType.AttrTypes),
-			})
-			if diags := imported.State.SetAttribute(ctx, path.Root("git_provider_options"), gitOptions); diags.HasError() {
-				t.Fatal(diags)
-			}
 			plan := tfsdk.Plan{Schema: schemaResponse.Schema, Raw: imported.State.Raw}
 			for name, value := range tc.changes {
 				parts := strings.Split(name, ".")
@@ -104,6 +94,19 @@ func TestProjectSparseUpdate(t *testing.T) {
 			r.Update(ctx, resource.UpdateRequest{State: imported.State, Plan: plan}, &response)
 			if response.Diagnostics.HasError() {
 				t.Fatal(response.Diagnostics)
+			}
+			if options, ok := tc.changes["git_provider_options"]; ok && options.IsUnknown() {
+				var got, want types.Object
+				p := path.Root("git_provider_options")
+				if diags := imported.State.GetAttribute(ctx, p, &want); diags.HasError() {
+					t.Fatal(diags)
+				}
+				if diags := response.State.GetAttribute(ctx, p, &got); diags.HasError() {
+					t.Fatal(diags)
+				}
+				if want.IsNull() || !got.Equal(want) {
+					t.Fatalf("Git options after rename = %s, want imported options %s", got, want)
+				}
 			}
 			if tc.want == "" {
 				if len(patches) != 0 || gets != 2 {

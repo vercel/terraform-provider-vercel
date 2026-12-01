@@ -2162,7 +2162,7 @@ func convertResponseToProject(ctx context.Context, response client.ProjectRespon
 	}
 
 	gitProviderOptions := types.ObjectNull(gitProviderOptionsAttrType.AttrTypes)
-	if response.GitProviderOptions != nil && !plan.GitProviderOptions.IsNull() && !plan.GitProviderOptions.IsUnknown() {
+	if response.GitProviderOptions != nil {
 		createDeployments := types.BoolNull()
 		if response.GitProviderOptions.CreateDeployments != nil {
 			createDeployments = types.BoolValue(*response.GitProviderOptions.CreateDeployments == "enabled")
