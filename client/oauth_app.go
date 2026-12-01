@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
 // OAuthAppNotFound detects the error returned when an OAuth app does not
-// exist. Unusually, the get endpoint reports a missing app as HTTP 400 with
-// code "invalid_client" (the OAuth-style error), while delete uses a plain
-// 404 — treat both as not-found.
+// exist. The API reports a missing app as a plain 404; older API versions
+// reported it as HTTP 400 with code "invalid_client", so both are accepted.
 func OAuthAppNotFound(err error) bool {
 	var apiErr APIError
 	return err != nil && errors.As(err, &apiErr) && (apiErr.StatusCode == 404 || apiErr.Code == "invalid_client")
@@ -73,17 +73,27 @@ type UpdateOAuthAppRequest struct {
 
 // OAuthAppSecret is the response of generating a client secret. This is the
 // ONLY time the API returns the plaintext secret; subsequent reads expose just
-// its last four characters.
+// its id and last four characters.
 type OAuthAppSecret struct {
-	ClientID     string `json:"clientId"`
-	ClientSecret string `json:"clientSecret"`
+	ID            string `json:"id"`
+	ClientID      string `json:"clientId"`
+	ClientSecret  string `json:"clientSecret"`
+	LastFourChars string `json:"lastFourChars"`
+}
+
+func (c *Client) appsURL(teamID string, segments ...string) string {
+	endpoint := fmt.Sprintf("%s/v1/apps", c.baseURL)
+	for _, segment := range segments {
+		endpoint = fmt.Sprintf("%s/%s", endpoint, url.PathEscape(segment))
+	}
+	if id := c.TeamID(teamID); id != "" {
+		endpoint = fmt.Sprintf("%s?%s", endpoint, url.Values{"teamId": []string{id}}.Encode())
+	}
+	return endpoint
 }
 
 func (c *Client) CreateOAuthApp(ctx context.Context, request CreateOAuthAppRequest) (a OAuthApp, err error) {
-	url := fmt.Sprintf("%s/v1/oauth-apps", c.baseURL)
-	if c.TeamID(request.TeamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(request.TeamID))
-	}
+	url := c.appsURL(request.TeamID)
 	payload := string(mustMarshal(request))
 	tflog.Info(ctx, "creating oauth app", map[string]any{
 		"url":     url,
@@ -99,30 +109,32 @@ func (c *Client) CreateOAuthApp(ctx context.Context, request CreateOAuthAppReque
 }
 
 func (c *Client) GetOAuthApp(ctx context.Context, clientID, teamID string) (OAuthApp, error) {
-	url := fmt.Sprintf("%s/v1/oauth-apps/%s", c.baseURL, clientID)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
-	}
+	url := c.appsURL(teamID, clientID)
 	tflog.Info(ctx, "getting oauth app", map[string]any{
 		"url": url,
 	})
-	// Unlike create/update, the get endpoint wraps the app in an envelope.
-	var response struct {
-		App OAuthApp `json:"app"`
-	}
-	err := c.doRequest(clientRequest{
+	var app OAuthApp
+	if err := c.doRequest(clientRequest{
 		ctx:    ctx,
 		method: "GET",
 		url:    url,
-	}, &response)
-	return response.App, err
+	}, &app); err != nil {
+		return OAuthApp{}, err
+	}
+	// A token that cannot read the app gets a 200 with its public profile,
+	// which omits every owner-only field.
+	if app.ClientID == "" || app.TeamID == "" {
+		return OAuthApp{}, APIError{
+			Code:       "forbidden",
+			Message:    fmt.Sprintf("The token does not have permission to read OAuth App %s.", clientID),
+			StatusCode: 403,
+		}
+	}
+	return app, nil
 }
 
 func (c *Client) UpdateOAuthApp(ctx context.Context, request UpdateOAuthAppRequest) (a OAuthApp, err error) {
-	url := fmt.Sprintf("%s/v1/oauth-apps/%s", c.baseURL, request.ClientID)
-	if c.TeamID(request.TeamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(request.TeamID))
-	}
+	url := c.appsURL(request.TeamID, request.ClientID)
 	payload := string(mustMarshal(request))
 	tflog.Info(ctx, "updating oauth app", map[string]any{
 		"url":     url,
@@ -138,10 +150,7 @@ func (c *Client) UpdateOAuthApp(ctx context.Context, request UpdateOAuthAppReque
 }
 
 func (c *Client) DeleteOAuthApp(ctx context.Context, clientID, teamID string) error {
-	url := fmt.Sprintf("%s/v1/oauth-apps/%s", c.baseURL, clientID)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
-	}
+	url := c.appsURL(teamID, clientID)
 	tflog.Info(ctx, "deleting oauth app", map[string]any{
 		"url": url,
 	})
@@ -153,10 +162,7 @@ func (c *Client) DeleteOAuthApp(ctx context.Context, clientID, teamID string) er
 }
 
 func (c *Client) CreateOAuthAppSecret(ctx context.Context, clientID, teamID string) (s OAuthAppSecret, err error) {
-	url := fmt.Sprintf("%s/v1/oauth-apps/%s/secret", c.baseURL, clientID)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
-	}
+	url := c.appsURL(teamID, clientID, "secrets")
 	tflog.Info(ctx, "creating oauth app client secret", map[string]any{
 		"url": url,
 	})
@@ -171,13 +177,8 @@ func (c *Client) CreateOAuthAppSecret(ctx context.Context, clientID, teamID stri
 	return s, err
 }
 
-// DeleteOAuthAppSecret deletes a client secret. The API identifies secrets by
-// the LAST FOUR CHARACTERS of the secret value, not by id.
-func (c *Client) DeleteOAuthAppSecret(ctx context.Context, clientID, lastFourChars, teamID string) error {
-	url := fmt.Sprintf("%s/v1/oauth-apps/%s/secret/%s", c.baseURL, clientID, lastFourChars)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
-	}
+func (c *Client) DeleteOAuthAppSecret(ctx context.Context, clientID, secretID, teamID string) error {
+	url := c.appsURL(teamID, clientID, "secrets", secretID)
 	tflog.Info(ctx, "deleting oauth app client secret", map[string]any{
 		"url": url,
 	})
