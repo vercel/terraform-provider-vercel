@@ -69,8 +69,8 @@ func TestProjectNullableBooleanPlans(t *testing.T) {
 				{name: "creation keeps server default unknown", create: true, want: tftypes.UnknownValue},
 				{name: "creation explicit false", create: true, configured: false, want: false},
 				{name: "creation explicit true", create: true, configured: true, want: true},
-				{name: "configured alias with null state", alias: false, want: tftypes.UnknownValue},
-				{name: "configured alias with known state", prior: false, alias: true, want: tftypes.UnknownValue},
+				{name: "configured alias with null state", alias: false, want: false},
+				{name: "configured alias with known state", prior: false, alias: true, want: true},
 				{name: "unknown alias", prior: true, alias: tftypes.UnknownValue, want: tftypes.UnknownValue},
 			} {
 				if tc.alias != nil && attribute.alias == "" {

@@ -36,6 +36,7 @@ var (
 	_ resource.Resource                     = &projectResource{}
 	_ resource.ResourceWithConfigure        = &projectResource{}
 	_ resource.ResourceWithImportState      = &projectResource{}
+	_ resource.ResourceWithModifyPlan       = &projectResource{}
 	_ resource.ResourceWithConfigValidators = &projectResource{}
 )
 
@@ -2210,6 +2211,13 @@ func convertResponseToProject(ctx context.Context, response client.ProjectRespon
 		serverlessFunctionRegion = types.StringPointerValue(response.ServerlessFunctionRegion)
 	}
 
+	// Read the configured override. An unset override inherits Vercel's
+	// default, which is not necessarily false.
+	functionFailover := response.ServerlessFunctionZeroConfigFailover
+	if response.ResourceConfig != nil {
+		functionFailover = response.ResourceConfig.FunctionZeroConfigFailover
+	}
+
 	onDemandConcurrentBuilds := types.BoolNull()
 	buildMachineType := types.StringNull()
 	if response.ResourceConfig != nil {
@@ -2253,7 +2261,7 @@ func convertResponseToProject(ctx context.Context, response client.ProjectRespon
 		PreviewDeploymentsDisabled:        types.BoolValue(response.PreviewDeploymentsDisabled),
 		AutoAssignCustomDomains:           types.BoolValue(response.AutoAssignCustomDomains),
 		GitLFS:                            types.BoolValue(response.GitLFS),
-		FunctionFailover:                  types.BoolValue(response.ServerlessFunctionZeroConfigFailover),
+		FunctionFailover:                  types.BoolPointerValue(functionFailover),
 		CustomerSuccessCodeVisibility:     types.BoolValue(response.CustomerSupportCodeVisibility),
 		ProtectedSourcemaps:               types.BoolValue(response.ProtectedSourcemaps),
 		GitForkProtection:                 types.BoolValue(response.GitForkProtection),
@@ -2815,6 +2823,20 @@ func (r *projectResource) Update(ctx context.Context, req resource.UpdateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// Enabling Fluid clears a stored false failover override. Send false
+	// along with the transition when the user explicitly configured it.
+	if rc := updateRequest.ResourceConfig; rc != nil && rc.Fluid != nil && *rc.Fluid &&
+		plan.FunctionFailover.Equal(types.BoolValue(false)) && !req.Config.Raw.IsNull() {
+		var configured types.Bool
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("function_failover"), &configured)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if !configured.IsNull() {
+			updateRequest.ServerlessFunctionZeroConfigFailover = plan.FunctionFailover.ValueBoolPointer()
+		}
+	}
+
 	var out client.ProjectResponse
 	if updateRequest != (client.UpdateProjectRequest{}) {
 		out, err = r.client.UpdateProject(ctx, state.ID.ValueString(), state.TeamID.ValueString(), updateRequest)

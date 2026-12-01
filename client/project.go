@@ -205,7 +205,7 @@ type ProjectResponse struct {
 	PreviewDeploymentsDisabled           bool                        `json:"previewDeploymentsDisabled"`
 	AutoAssignCustomDomains              bool                        `json:"autoAssignCustomDomains"`
 	GitLFS                               bool                        `json:"gitLFS"`
-	ServerlessFunctionZeroConfigFailover bool                        `json:"serverlessFunctionZeroConfigFailover"`
+	ServerlessFunctionZeroConfigFailover *bool                       `json:"serverlessFunctionZeroConfigFailover"`
 	CustomerSupportCodeVisibility        bool                        `json:"customerSupportCodeVisibility"`
 	GitForkProtection                    bool                        `json:"gitForkProtection"`
 	ProductionDeploymentsFastLane        bool                        `json:"productionDeploymentsFastLane"`
@@ -258,13 +258,14 @@ type Security struct {
 }
 
 type ResourceConfigResponse struct {
-	FunctionDefaultMemoryType *string  `json:"functionDefaultMemoryType"`
-	FunctionDefaultTimeout    *int64   `json:"functionDefaultTimeout"`
-	FunctionDefaultRegions    []string `json:"functionDefaultRegions"`
-	Fluid                     bool     `json:"fluid"`
-	ElasticConcurrencyEnabled bool     `json:"elasticConcurrencyEnabled"`
-	BuildMachineType          string   `json:"buildMachineType"`
-	BuildMachineSelection     string   `json:"buildMachineSelection"`
+	FunctionZeroConfigFailover *bool    `json:"functionZeroConfigFailover"`
+	FunctionDefaultMemoryType  *string  `json:"functionDefaultMemoryType"`
+	FunctionDefaultTimeout     *int64   `json:"functionDefaultTimeout"`
+	FunctionDefaultRegions     []string `json:"functionDefaultRegions"`
+	Fluid                      bool     `json:"fluid"`
+	ElasticConcurrencyEnabled  bool     `json:"elasticConcurrencyEnabled"`
+	BuildMachineType           string   `json:"buildMachineType"`
+	BuildMachineSelection      string   `json:"buildMachineSelection"`
 }
 
 type ResourceConfig struct {

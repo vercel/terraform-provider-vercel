@@ -3,7 +3,9 @@ package vercel
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -23,14 +25,70 @@ func (m projectPreviewFeedbackPlanModifier) MarkdownDescription(ctx context.Cont
 }
 
 func (m projectPreviewFeedbackPlanModifier) PlanModifyBool(ctx context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	var other types.Bool
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(m.otherAttribute), &other)...)
-	// Both attributes read the same API field. Configuring either can change the
-	// other during apply, so its unconfigured alias must remain unknown.
-	if resp.Diagnostics.HasError() || !other.IsNull() {
+	if !req.ConfigValue.IsNull() || !req.PlanValue.IsUnknown() {
 		return
 	}
-	boolplanmodifier.UseStateForUnknown().PlanModifyBool(ctx, req, resp)
+
+	otherPath := path.Root(m.otherAttribute)
+	var configured types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, otherPath, &configured)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if configured.IsNull() {
+		boolplanmodifier.UseStateForUnknown().PlanModifyBool(ctx, req, resp)
+		return
+	}
+
+	// Use the counterpart's planned value so lifecycle ignore_changes still applies.
+	var planned types.Bool
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, otherPath, &planned)...)
+	if !resp.Diagnostics.HasError() {
+		resp.PlanValue = planned
+	}
+}
+
+func (*projectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	legacyPath := path.Root("serverless_function_region")
+	configPath := path.Root("resource_config")
+	var configuredRegion, plannedRegion types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, legacyPath, &configuredRegion)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, legacyPath, &plannedRegion)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if configuredRegion.IsNull() {
+		// The deprecated alias is null on read unless it is configured.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, legacyPath, types.StringNull())...)
+		return
+	}
+	if plannedRegion.IsNull() || plannedRegion.IsUnknown() {
+		return
+	}
+
+	var configuredConfig, plannedConfig types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, configPath, &configuredConfig)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, configPath, &plannedConfig)...)
+	if resp.Diagnostics.HasError() || configuredConfig.IsUnknown() ||
+		(!configuredConfig.IsNull() && !configuredConfig.Attributes()["function_default_regions"].IsNull()) {
+		return
+	}
+
+	// Both names write the same API field. When the deprecated name is used,
+	// give the modern set the same planned region, keeping unrelated values as planned.
+	attributes := plannedConfig.Attributes()
+	if plannedConfig.IsNull() || plannedConfig.IsUnknown() {
+		attributes = map[string]attr.Value{
+			"function_default_cpu_type": types.StringUnknown(),
+			"function_default_timeout":  types.Int64Unknown(),
+			"fluid":                     types.BoolUnknown(),
+		}
+	}
+	attributes["function_default_regions"] = types.SetValueMust(types.StringType, []attr.Value{plannedRegion})
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, configPath, types.ObjectValueMust(resourceConfigAttrType.AttrTypes, attributes))...)
 }
 
 type projectAuthenticationPlanModifier struct{}
