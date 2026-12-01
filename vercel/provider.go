@@ -118,6 +118,7 @@ func (p *vercelProvider) Resources(_ context.Context) []func() resource.Resource
 		newProjectRouteResource,
 		newProjectResource,
 		newProjectSpeedInsightsResource,
+		newProjectWebAnalyticsResource,
 		newProjectTracingResource,
 		newSharedEnvironmentVariableProjectLinkResource,
 		newShareableLinkResource,

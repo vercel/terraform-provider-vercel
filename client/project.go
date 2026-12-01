@@ -219,6 +219,9 @@ type ProjectResponse struct {
 	ResourceConfig                       *ResourceConfigResponse     `json:"resourceConfig"`
 	NodeVersion                          string                      `json:"nodeVersion"`
 	Crons                                *ProjectCronsResponse       `json:"crons"`
+	Features                             struct {
+		WebAnalytics bool `json:"webAnalytics"`
+	} `json:"features"`
 }
 
 type ProjectCronsResponse struct {
