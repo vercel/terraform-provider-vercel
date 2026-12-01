@@ -20,13 +20,18 @@ import (
 
 func TestProjectSparseUpdate(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		changes map[string]attr.Value
-		want    string
+		name               string
+		changes            map[string]attr.Value
+		want               string
+		enablingFluid      bool
+		configuredFailover bool
 	}{
 		{name: "rename", changes: map[string]attr.Value{"name": types.StringValue("renamed")}, want: `{"name":"renamed"}`},
 		{name: "set command", changes: map[string]attr.Value{"build_command": types.StringValue("npm run build:new")}, want: `{"buildCommand":"npm run build:new"}`},
 		{name: "clear command", changes: map[string]attr.Value{"build_command": types.StringNull()}, want: `{"buildCommand":null}`},
+		{name: "enable Fluid retains configured failover override", enablingFluid: true, configuredFailover: true, changes: map[string]attr.Value{"resource_config.fluid": types.BoolValue(true)}, want: `{"resourceConfig":{"fluid":true},"serverlessFunctionZeroConfigFailover":false}`},
+		{name: "enable Fluid leaves unconfigured failover alone", enablingFluid: true, changes: map[string]attr.Value{"resource_config.fluid": types.BoolValue(true)}, want: `{"resourceConfig":{"fluid":true}}`},
+		{name: "explicitly disable inherited function failover", changes: map[string]attr.Value{"function_failover": types.BoolValue(false)}, want: `{"serverlessFunctionZeroConfigFailover":false}`},
 		{name: "false is a write", changes: map[string]attr.Value{"git_lfs": types.BoolValue(false)}, want: `{"gitLFS":false}`},
 		{name: "disable skew protection", changes: map[string]attr.Value{"skew_protection": types.StringNull()}, want: `{"skewProtectionMaxAge":0}`},
 		{name: "resource config child only", changes: map[string]attr.Value{"resource_config.fluid": types.BoolValue(false)}, want: `{"resourceConfig":{"fluid":false}}`},
@@ -46,6 +51,11 @@ func TestProjectSparseUpdate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := sparseProjectAPIResponse()
+			if tc.enablingFluid {
+				rc := project["resourceConfig"].(map[string]any)
+				rc["fluid"] = false
+				rc["functionZeroConfigFailover"] = false
+			}
 			var patches []map[string]any
 			gets := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -91,7 +101,13 @@ func TestProjectSparseUpdate(t *testing.T) {
 				}
 			}
 			response := resource.UpdateResponse{State: tfsdk.State{Schema: schemaResponse.Schema}}
-			r.Update(ctx, resource.UpdateRequest{State: imported.State, Plan: plan}, &response)
+			config := plan
+			if !tc.configuredFailover {
+				if diags := config.SetAttribute(ctx, path.Root("function_failover"), types.BoolNull()); diags.HasError() {
+					t.Fatal(diags)
+				}
+			}
+			r.Update(ctx, resource.UpdateRequest{State: imported.State, Plan: plan, Config: tfsdk.Config(config)}, &response)
 			if response.Diagnostics.HasError() {
 				t.Fatal(response.Diagnostics)
 			}
@@ -215,6 +231,9 @@ func sparseProjectAPIResponse() map[string]any {
 }
 
 func mergeSparseProjectSettings(project, changes map[string]any) {
+	if rc, ok := changes["resourceConfig"].(map[string]any); ok && rc["fluid"] == true {
+		delete(project["resourceConfig"].(map[string]any), "functionZeroConfigFailover")
+	}
 	for name, value := range changes {
 		if name == "resourceConfig" || name == "gitProviderOptions" {
 			for key, setting := range value.(map[string]any) {
@@ -222,6 +241,9 @@ func mergeSparseProjectSettings(project, changes map[string]any) {
 			}
 		} else {
 			project[name] = value
+			if name == "serverlessFunctionZeroConfigFailover" {
+				project["resourceConfig"].(map[string]any)["functionZeroConfigFailover"] = value
+			}
 		}
 	}
 }
