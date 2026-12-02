@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -84,6 +85,23 @@ func TestGetProjectStaticIPsDisabled(t *testing.T) {
 	}
 	if out.Enabled || out.Builds || len(out.Regions) != 0 || len(out.IPAddresses) != 0 {
 		t.Fatalf("out = %#v, want disabled", out)
+	}
+}
+
+func TestGetProjectStaticIPsRedactsResponse(t *testing.T) {
+	const secret = "bypass-secret-fixture"
+	for _, body := range []string{
+		`{"id":"prj_123","protectionBypass":{"` + secret + `":{"scope":"automation-bypass"}},"staticIps":"not-an-object"}`,
+		`{"id":"prj_123","protectionBypass":{"` + secret + `":`,
+	} {
+		server := staticIPsTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
+			_, _ = w.Write([]byte(body))
+			return true
+		})
+		_, err := New("TOKEN").WithBaseURL(server.URL).GetProjectStaticIPs(context.Background(), "prj_123", "team_123")
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("sensitive response was not redacted: %v", err)
+		}
 	}
 }
 

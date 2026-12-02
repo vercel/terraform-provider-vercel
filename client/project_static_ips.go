@@ -64,9 +64,10 @@ func (c *Client) GetProjectStaticIPs(ctx context.Context, projectID, teamID stri
 
 	var response projectStaticIPsResponse
 	err := c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "GET",
-		url:    requestURL,
+		ctx:               ctx,
+		method:            "GET",
+		url:               requestURL,
+		sensitiveResponse: true,
 	}, &response)
 	if err != nil {
 		return ProjectStaticIPs{}, err
