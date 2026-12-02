@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"sync"
 	"testing"
 
@@ -16,7 +17,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
 	"github.com/vercel/terraform-provider-vercel/v5/client"
 )
@@ -69,6 +73,13 @@ func TestStandaloneTrustedSourcesTerraformLifecycle(t *testing.T) {
 				}
 				break
 			}
+			for id, source := range next.Projects {
+				if id != project.ID && source.CustomAllow != nil && len(source.CustomAllow) == 0 {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"error":{"code":"bad_request","message":"Empty custom access rules are only allowed for the current project."}}`)
+					return
+				}
+			}
 			if next.EnableVercelCiSameRepository == nil {
 				next.EnableVercelCiSameRepository = stored
 			}
@@ -81,6 +92,8 @@ func TestStandaloneTrustedSourcesTerraformLifecycle(t *testing.T) {
 	defer server.Close()
 	factories := map[string]func() (tfprotov6.ProviderServer, error){"vercel": providerserver.NewProtocol6WithError(&customAlertMockProvider{Provider: New(), client: client.New("test").WithBaseURL(server.URL).WithTeam(client.Team{ID: "team_123"})})}
 	const projects = `projects = [{ project_id = "prj_frontend", label = "Frontend" }]`
+	const denySelf = `projects = [{ project_id = "prj_existing", custom_allow = [] }]`
+	const denyOther = `projects = [{ project_id = "prj_frontend", custom_allow = [] }]`
 	const externalSources = `external_sources = [{
   issuer = "https://token.actions.githubusercontent.com"
   label  = "GitHub Actions"
@@ -119,7 +132,12 @@ func TestStandaloneTrustedSourcesTerraformLifecycle(t *testing.T) {
 		)},
 		// Omitting the flag keeps the stored value and plans no change.
 		{Config: config(projects), PlanOnly: true},
+		{Config: config(denySelf), Check: tfresource.TestCheckTypeSetElemNestedAttrs(name, "projects.*", map[string]string{
+			"project_id": "prj_existing", "custom_allow.#": "0",
+		})},
 		{ResourceName: name, ImportState: true, ImportStateVerify: true, ImportStateId: "team_123/prj_existing"},
+		{Config: config(denySelf), PlanOnly: true},
+		{Config: config(denyOther), ExpectError: regexp.MustCompile("bad_request - API request failed")},
 		{Config: config(externalSources), Check: tfresource.ComposeTestCheckFunc(
 			tfresource.TestCheckNoResourceAttr(name, "projects"),
 			tfresource.TestCheckResourceAttr(name, "external_sources.#", "1"),
@@ -133,6 +151,8 @@ func TestStandaloneTrustedSourcesTerraformLifecycle(t *testing.T) {
 	expected := []string{
 		`{"projects":{"prj_frontend":{"label":"Frontend"}},` + oidc + `}`,
 		`{"projects":{"prj_frontend":{"label":"Frontend"}},"oidcProviders":{},"enableVercelCiSameRepository":false}`,
+		`{"projects":{"prj_existing":{"customAllow":[]}},"oidcProviders":{}}`,
+		`{"projects":{"prj_frontend":{"customAllow":[]}},"oidcProviders":{}}`,
 		`{"projects":{},` + oidc + `}`,
 		`null`,
 	}
@@ -144,6 +164,116 @@ func TestStandaloneTrustedSourcesTerraformLifecycle(t *testing.T) {
 	}
 	if project.VercelAuthentication == nil {
 		t.Fatal("destroy changed unrelated protection")
+	}
+}
+
+func TestInlineTrustedSourcesTerraformLifecycle(t *testing.T) {
+	const address = "vercel_project.test"
+	const flagOnly = `{"enableVercelCiSameRepository":false}`
+	var mu sync.Mutex
+	sources := json.RawMessage(flagOnly)
+	var patches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch req.Method + " " + req.URL.Path {
+		case "GET /v10/projects/prj_existing":
+		case "PATCH /v9/projects/prj_existing":
+			var body struct {
+				TrustedSources json.RawMessage `json:"trustedSources"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if body.TrustedSources != nil {
+				patches = append(patches, string(body.TrustedSources))
+				var next map[string]json.RawMessage
+				if err := json.Unmarshal(body.TrustedSources, &next); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if _, writesFlag := next["enableVercelCiSameRepository"]; writesFlag {
+					t.Error("inline updates must not write the CI flag")
+				}
+				if next == nil {
+					next = make(map[string]json.RawMessage)
+				}
+				next["enableVercelCiSameRepository"] = json.RawMessage("false")
+				encoded, err := json.Marshal(next)
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				sources = encoded
+			}
+		case "DELETE /v8/projects/prj_existing":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		default:
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL)
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprintf(w, `{"id":"prj_existing","name":"example","accountId":"team_123","nodeVersion":"22.x",
+			"autoAssignCustomDomains":true,"gitForkProtection":true,"trustedSources":%s}`, sources)
+	}))
+	defer server.Close()
+
+	config := func(settings string) string {
+		return `resource "vercel_project" "test" {
+  name = "example"
+  node_version = "22.x"
+  ` + settings + "\n}"
+	}
+	const rules = `trusted_sources = {
+  projects = [
+    { project_id = "prj_existing", custom_allow = [] },
+    { project_id = "prj_default" },
+    { project_id = "prj_rules", custom_allow = [{
+      from = { slugs = ["preview"] }
+      to   = { slugs = ["production"] }
+    }] }
+  ]
+}`
+	noInlineSources := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue(address, tfjsonpath.New("trusted_sources"), knownvalue.Null()),
+	}
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
+			"vercel": providerserver.NewProtocol6WithError(&customAlertMockProvider{
+				Provider: New(), client: client.New("test").WithBaseURL(server.URL).WithTeam(client.Team{ID: "team_123"}),
+			}),
+		},
+		Steps: []tfresource.TestStep{
+			{Config: config(""), ResourceName: address, ImportState: true, ImportStateId: "team_123/prj_existing", ImportStatePersist: true},
+			{Config: config(""), PlanOnly: true},
+			{Config: config(rules), Check: tfresource.TestCheckTypeSetElemNestedAttrs(address, "trusted_sources.projects.*", map[string]string{
+				"project_id": "prj_existing", "custom_allow.#": "0",
+			})},
+			{ResourceName: address, ImportState: true, ImportStateVerify: true, ImportStateId: "team_123/prj_existing"},
+			{Config: config(""), ConfigStateChecks: noInlineSources},
+			{Config: config(""), PlanOnly: true},
+			{Config: config("trusted_sources = {}")},
+			{Config: config("trusted_sources = {}"), PlanOnly: true},
+			{Config: config(""), ConfigStateChecks: noInlineSources},
+			{Config: config(""), PlanOnly: true},
+		},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		`{"projects":{"prj_default":{},"prj_existing":{"customAllow":[]},"prj_rules":{"customAllow":[{"from":{"slugs":["preview"]},"to":{"slugs":["production"]}}]}}}`,
+		"null", "{}", "null",
+	}
+	if !reflect.DeepEqual(patches, want) {
+		t.Fatalf("Trusted Sources PATCH bodies:\n got %v\nwant %v", patches, want)
+	}
+	if string(sources) != flagOnly {
+		t.Fatalf("Trusted Sources after clear = %s, want %s", sources, flagOnly)
 	}
 }
 

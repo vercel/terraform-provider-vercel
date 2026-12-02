@@ -632,7 +632,7 @@ func convertResponseToProjectDataSource(ctx context.Context, response client.Pro
 		})
 	}
 
-	project, err := convertResponseToProject(ctx, response, plan, environmentVariables)
+	project, err := convertProjectResponse(ctx, response, plan, environmentVariables)
 	if err != nil {
 		return ProjectDataSource{}, err
 	}

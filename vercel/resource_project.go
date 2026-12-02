@@ -699,13 +699,12 @@ func trustedSourcesProjectsResourceSchema() schema.SetNestedAttribute {
 					},
 				},
 				"custom_allow": schema.SetNestedAttribute{
-					Description: "Optional overrides for default same-environment matching. Saved rules replace the API defaults for this trusted project.",
+					Description: "Optional overrides for default same-environment matching. Omit to use the API defaults. An empty set denies access and is only allowed for the current project.",
 					Optional:    true,
 					NestedObject: schema.NestedAttributeObject{
 						Attributes: trustedSourcesAccessRuleResourceSchema(),
 					},
 					Validators: []validator.Set{
-						setvalidator.SizeAtLeast(1),
 						setvalidator.SizeAtMost(20),
 					},
 				},
@@ -1980,6 +1979,31 @@ func (r *projectResource) listInlineEnvironment(ctx context.Context, model Proje
 }
 
 func convertResponseToProject(ctx context.Context, response client.ProjectResponse, plan Project, environmentVariables []client.EnvironmentVariable) (Project, error) {
+	project, err := convertProjectResponse(ctx, response, plan, environmentVariables)
+	sources := response.TrustedSources
+	if err != nil || project.TrustedSources.IsNull() ||
+		sources == nil || sources.EnableVercelCiSameRepository == nil ||
+		len(sources.Projects) != 0 || len(sources.OIDCProviders) != 0 {
+		return project, err
+	}
+
+	// The API keeps the CI flag when clearing the inline sources. A flag-only
+	// response also looks the same after applying an explicitly empty object.
+	project.TrustedSources = types.ObjectNull(trustedSourcesAttrType.AttrTypes)
+	if plan.TrustedSources.IsNull() || plan.TrustedSources.IsUnknown() {
+		return project, nil
+	}
+	for _, value := range plan.TrustedSources.Attributes() {
+		set, ok := value.(types.Set)
+		if !ok || set.IsUnknown() || len(set.Elements()) != 0 {
+			return project, nil
+		}
+	}
+	project.TrustedSources = plan.TrustedSources
+	return project, nil
+}
+
+func convertProjectResponse(ctx context.Context, response client.ProjectResponse, plan Project, environmentVariables []client.EnvironmentVariable) (Project, error) {
 	fields := plan.coercedFields()
 
 	// Decode planned git repository to know whether to populate deploy hooks
