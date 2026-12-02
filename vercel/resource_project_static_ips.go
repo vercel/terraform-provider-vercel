@@ -219,6 +219,19 @@ func (r *projectStaticIPsResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 
+	// Saved before apply, so a failed region change leaves a tainted resource that the next apply turns off.
+	enabled, d := responseToProjectStaticIPs(client.ProjectStaticIPs{
+		TeamID:      r.client.TeamID(plan.TeamID.ValueString()),
+		ProjectID:   plan.ProjectID.ValueString(),
+		Regions:     []string{},
+		IPAddresses: map[string][]string{},
+	})
+	resp.Diagnostics.Append(d...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, enabled)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	result, ok := r.apply(ctx, plan, &resp.Diagnostics)
 	if !ok {
 		return
@@ -283,14 +296,7 @@ func (r *projectStaticIPsResource) Delete(ctx context.Context, req resource.Dele
 		return
 	}
 
-	regions := []string{}
-	builds := false
-	_, err := r.client.UpdateProjectStaticIPs(ctx, client.UpdateProjectStaticIPsRequest{
-		TeamID:    state.TeamID.ValueString(),
-		ProjectID: state.ProjectID.ValueString(),
-		Regions:   &regions,
-		Builds:    &builds,
-	})
+	err := r.client.DisconnectProjectStaticIPs(ctx, state.ProjectID.ValueString(), state.TeamID.ValueString())
 	if err == nil {
 		err = r.client.SetProjectStaticIPsEnabled(ctx, state.ProjectID.ValueString(), state.TeamID.ValueString(), false)
 	}

@@ -120,6 +120,22 @@ func (c *Client) UpdateProjectStaticIPs(ctx context.Context, request UpdateProje
 	return c.projectStaticIPsFromLinks(ctx, request.ProjectID, request.TeamID, links)
 }
 
+// DisconnectProjectStaticIPs removes every region and turns builds off, without reading the networks.
+func (c *Client) DisconnectProjectStaticIPs(ctx context.Context, projectID, teamID string) error {
+	requestURL := c.projectURL("v1", projectID, teamID, "/shared-connect-links")
+	regions := []string{}
+	builds := false
+	body := string(mustMarshal(UpdateProjectStaticIPsRequest{Regions: &regions, Builds: &builds}))
+	tflog.Info(ctx, "disconnecting project static ips", map[string]any{"url": requestURL, "body": body})
+
+	return c.doRequest(clientRequest{
+		ctx:    ctx,
+		method: "PATCH",
+		url:    requestURL,
+		body:   body,
+	}, nil)
+}
+
 // projectStaticIPsFromLinks keeps the active links to shared networks and reads each network
 // once for its region and egress IPs. Passive links are being torn down and are ignored.
 func (c *Client) projectStaticIPsFromLinks(ctx context.Context, projectID, teamID string, links []ProjectConnectConfiguration) (ProjectStaticIPs, error) {
@@ -146,7 +162,7 @@ func (c *Client) projectStaticIPsFromLinks(ctx context.Context, projectID, teamI
 	for id, region := range linkRegions {
 		network, err := c.ReadNetwork(ctx, ReadNetworkRequest{NetworkID: id, TeamID: teamID})
 		if err != nil {
-			return ProjectStaticIPs{}, fmt.Errorf("unable to read the egress IPs of network %s: %w", id, err)
+			return ProjectStaticIPs{}, fmt.Errorf("unable to read the egress IPs of network %s: %v", id, err)
 		}
 		if region == "" {
 			region = network.Region

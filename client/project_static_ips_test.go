@@ -105,6 +105,26 @@ func TestGetProjectStaticIPsRedactsResponse(t *testing.T) {
 	}
 }
 
+func TestGetProjectStaticIPsNetworkNotFound(t *testing.T) {
+	server := staticIPsTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/v9/projects/prj_123":
+			_, _ = w.Write([]byte(`{"id":"prj_123","staticIps":{"enabled":true},"connectConfigurations":[{"connectConfigurationId":"sn-missing","envId":"production"}]}`))
+		case "/v1/connect/networks/sn-missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Network not found"}}`))
+		default:
+			return false
+		}
+		return true
+	})
+
+	_, err := New("TOKEN").WithBaseURL(server.URL).GetProjectStaticIPs(context.Background(), "prj_123", "team_123")
+	if err == nil || NotFound(err) {
+		t.Fatalf("GetProjectStaticIPs() error = %v, want an error that is not a project 404", err)
+	}
+}
+
 func TestUpdateProjectStaticIPs(t *testing.T) {
 	var payload map[string]any
 	server := staticIPsTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -135,6 +155,28 @@ func TestUpdateProjectStaticIPs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(out.IPAddresses, map[string][]string{"iad1": {"203.0.113.1", "203.0.113.2"}}) {
 		t.Fatalf("IPAddresses = %#v", out.IPAddresses)
+	}
+}
+
+func TestDisconnectProjectStaticIPs(t *testing.T) {
+	var payload map[string]any
+	server := staticIPsTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPatch || r.URL.Path != "/v1/projects/prj_123/shared-connect-links" {
+			return false
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		_, _ = w.Write([]byte(`[{"connectConfigurationId":"sn-missing","dc":"iad1","envId":"production","passive":false,"buildsEnabled":false}]`))
+		return true
+	})
+
+	if err := New("TOKEN").WithBaseURL(server.URL).DisconnectProjectStaticIPs(context.Background(), "prj_123", "team_123"); err != nil {
+		t.Fatalf("DisconnectProjectStaticIPs() error = %v", err)
+	}
+	want := map[string]any{"regions": []any{}, "builds": false}
+	if !reflect.DeepEqual(payload, want) {
+		t.Fatalf("payload = %#v, want %#v", payload, want)
 	}
 }
 
