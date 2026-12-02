@@ -80,6 +80,8 @@ A Project groups deployments and custom domains. To deploy on Vercel, you need t
 
 For more detailed information, please see the [Vercel documentation](https://vercel.com/docs/concepts/projects/overview).
 
+To bring an existing project or its protection settings under Terraform management, see [Adopt existing Vercel projects](../guides/adopt-existing-projects).
+
 ~> The inline ` + "`environment`" + ` field is deprecated and retained for backwards compatibility. Use [vercel_project_environment_variables](project_environment_variables) to manage multiple Environment Variables or [vercel_project_environment_variable](project_environment_variable) to manage a single Environment Variable instead.
 At this time you cannot use a Vercel Project resource with in-line ` + "`environment` in conjunction with any `vercel_project_environment_variables` or `vercel_project_environment_variable`" + ` resources. Doing so will cause a conflict of settings and will overwrite Environment Variables.
 
@@ -464,11 +466,11 @@ At this time you cannot use a Vercel Project resource with in-line ` + "`environ
 				Description:   "When enabled, Vercel will automatically deploy all projects that are affected by a change to this project.",
 			},
 			"git_comments": schema.SingleNestedAttribute{
-				Description:   "Configuration for Git Comments. When omitted, existing settings are preserved.",
-				Optional:      true,
-				Computed:      true,
-				PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
-				Validators:    []validator.Object{objectvalidator.AlsoRequires(path.MatchRelative().AtName("on_pull_request"), path.MatchRelative().AtName("on_commit"))},
+				MarkdownDescription: "Configuration for Git comments. Omitting this attribute or setting it to `null` leaves existing settings unchanged. A `null` value read from Vercel means no explicit override: by default, pull request comments are enabled and commit comments are disabled. To manage these settings explicitly, set both `on_pull_request` and `on_commit`.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+				Validators:          []validator.Object{objectvalidator.AlsoRequires(path.MatchRelative().AtName("on_pull_request"), path.MatchRelative().AtName("on_commit"))},
 				Attributes: map[string]schema.Attribute{
 					"on_pull_request": schema.BoolAttribute{
 						Description: "Whether Pull Request comments are enabled. Required when git_comments is configured.",
