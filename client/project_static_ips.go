@@ -129,46 +129,38 @@ func (c *Client) projectStaticIPsFromLinks(ctx context.Context, projectID, teamI
 		IPAddresses: map[string][]string{},
 	}
 
-	networks := map[string]*string{}
+	linkRegions := map[string]string{}
 	for _, link := range links {
 		if link.Passive || !strings.HasPrefix(link.ConnectConfigurationID, sharedNetworkIDPrefix) {
 			continue
 		}
-		if link.BuildsEnabled {
-			out.Builds = true
-		}
-		if region, ok := networks[link.ConnectConfigurationID]; !ok || region == nil {
-			networks[link.ConnectConfigurationID] = link.Region
+		out.Builds = out.Builds || link.BuildsEnabled
+		if link.Region != nil && *link.Region != "" {
+			linkRegions[link.ConnectConfigurationID] = *link.Region
+		} else if _, ok := linkRegions[link.ConnectConfigurationID]; !ok {
+			linkRegions[link.ConnectConfigurationID] = ""
 		}
 	}
 
-	networkIDs := make([]string, 0, len(networks))
-	for id := range networks {
-		networkIDs = append(networkIDs, id)
-	}
-	sort.Strings(networkIDs)
-
-	for _, id := range networkIDs {
+	for id, region := range linkRegions {
 		network, err := c.ReadNetwork(ctx, ReadNetworkRequest{NetworkID: id, TeamID: teamID})
 		if err != nil {
 			return ProjectStaticIPs{}, fmt.Errorf("unable to read the egress IPs of network %s: %w", id, err)
 		}
-		region := network.Region
-		if linkRegion := networks[id]; linkRegion != nil && *linkRegion != "" {
-			region = *linkRegion
+		if region == "" {
+			region = network.Region
 		}
 		if region == "" {
 			return ProjectStaticIPs{}, fmt.Errorf("unable to determine the region of network %s", id)
 		}
-		ips := []string{}
-		if network.EgressIPAddresses != nil {
-			ips = append(ips, *network.EgressIPAddresses...)
-		}
-		sort.Strings(ips)
 		if _, ok := out.IPAddresses[region]; !ok {
 			out.Regions = append(out.Regions, region)
+			out.IPAddresses[region] = []string{}
 		}
-		out.IPAddresses[region] = append(out.IPAddresses[region], ips...)
+		if network.EgressIPAddresses != nil {
+			out.IPAddresses[region] = append(out.IPAddresses[region], *network.EgressIPAddresses...)
+		}
+		sort.Strings(out.IPAddresses[region])
 	}
 	sort.Strings(out.Regions)
 	return out, nil

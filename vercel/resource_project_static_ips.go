@@ -3,10 +3,8 @@ package vercel
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -93,7 +91,6 @@ Deleting this resource disconnects every region and turns Static IPs off for the
 				Description: fmt.Sprintf("The regions to route outbound traffic through Static IPs in, for example `iad1`. Between 1 and %d regions.", projectStaticIPsMaxRegions),
 				Validators: []validator.Set{
 					setvalidator.SizeBetween(1, projectStaticIPsMaxRegions),
-					setvalidator.ValueStringsAre(stringvalidator.LengthBetween(1, 4)),
 				},
 			},
 			"builds": schema.BoolAttribute{
@@ -171,38 +168,27 @@ func (r *projectStaticIPsResource) ModifyPlan(ctx context.Context, req resource.
 	}
 }
 
-func regionsFromSet(ctx context.Context, set types.Set, diags *diag.Diagnostics) []string {
-	regions := []string{}
-	diags.Append(set.ElementsAs(ctx, &regions, false)...)
-	slices.Sort(regions)
-	return regions
-}
-
-// apply sets the project's regions and builds. When builds stay on while the regions change,
-// builds are switched off with the region change and back on afterwards, because the API
+// apply turns builds off with the region change and back on afterwards, because the API
 // rejects removing the region that carries builds.
-func (r *projectStaticIPsResource) apply(ctx context.Context, plan ProjectStaticIPs, previous *ProjectStaticIPs, diags *diag.Diagnostics) (ProjectStaticIPs, bool) {
-	regions := regionsFromSet(ctx, plan.Regions, diags)
+func (r *projectStaticIPsResource) apply(ctx context.Context, plan ProjectStaticIPs, diags *diag.Diagnostics) (ProjectStaticIPs, bool) {
+	regions := []string{}
+	diags.Append(plan.Regions.ElementsAs(ctx, &regions, false)...)
 	if diags.HasError() {
 		return ProjectStaticIPs{}, false
 	}
-	builds := plan.Builds.ValueBool()
 
-	regionsChanged := previous == nil || !slices.Equal(regions, regionsFromSet(ctx, previous.Regions, diags))
-	rebuild := builds && regionsChanged && previous != nil && previous.Builds.ValueBool()
-
-	firstBuilds := builds && !rebuild
+	buildsOff, buildsOn := false, true
 	out, err := r.client.UpdateProjectStaticIPs(ctx, client.UpdateProjectStaticIPsRequest{
 		TeamID:    plan.TeamID.ValueString(),
 		ProjectID: plan.ProjectID.ValueString(),
 		Regions:   &regions,
-		Builds:    &firstBuilds,
+		Builds:    &buildsOff,
 	})
-	if err == nil && rebuild {
+	if err == nil && plan.Builds.ValueBool() {
 		out, err = r.client.UpdateProjectStaticIPs(ctx, client.UpdateProjectStaticIPsRequest{
 			TeamID:    plan.TeamID.ValueString(),
 			ProjectID: plan.ProjectID.ValueString(),
-			Builds:    &builds,
+			Builds:    &buildsOn,
 		})
 	}
 	if err != nil {
@@ -225,30 +211,15 @@ func (r *projectStaticIPsResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 
-	current, err := r.client.GetProjectStaticIPs(ctx, plan.ProjectID.ValueString(), plan.TeamID.ValueString())
-	if err != nil {
+	if err := r.client.SetProjectStaticIPsEnabled(ctx, plan.ProjectID.ValueString(), plan.TeamID.ValueString(), true); err != nil {
 		resp.Diagnostics.AddError(
-			"Error reading Project Static IPs",
-			fmt.Sprintf("Could not get Project Static IPs %s %s, unexpected error: %s", plan.TeamID.ValueString(), plan.ProjectID.ValueString(), err),
+			"Error enabling Project Static IPs",
+			"Could not enable Static IPs for the project, unexpected error: "+err.Error(),
 		)
 		return
 	}
-	if !current.Enabled {
-		if err := r.client.SetProjectStaticIPsEnabled(ctx, plan.ProjectID.ValueString(), plan.TeamID.ValueString(), true); err != nil {
-			resp.Diagnostics.AddError(
-				"Error enabling Project Static IPs",
-				"Could not enable Static IPs for the project, unexpected error: "+err.Error(),
-			)
-			return
-		}
-	}
-	previous, d := responseToProjectStaticIPs(current)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 
-	result, ok := r.apply(ctx, plan, &previous, &resp.Diagnostics)
+	result, ok := r.apply(ctx, plan, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -291,14 +262,13 @@ func (r *projectStaticIPsResource) Read(ctx context.Context, req resource.ReadRe
 }
 
 func (r *projectStaticIPsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan, state ProjectStaticIPs
+	var plan ProjectStaticIPs
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	result, ok := r.apply(ctx, plan, &state, &resp.Diagnostics)
+	result, ok := r.apply(ctx, plan, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -321,9 +291,6 @@ func (r *projectStaticIPsResource) Delete(ctx context.Context, req resource.Dele
 		Regions:   &regions,
 		Builds:    &builds,
 	})
-	if client.NotFound(err) {
-		return
-	}
 	if err == nil {
 		err = r.client.SetProjectStaticIPsEnabled(ctx, state.ProjectID.ValueString(), state.TeamID.ValueString(), false)
 	}
