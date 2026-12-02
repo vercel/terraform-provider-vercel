@@ -94,22 +94,31 @@ func testCheckAccessGroupDoesNotExist(testClient *client.Client, teamID string, 
 			return fmt.Errorf("no ID is set")
 		}
 
-		// The access group is deleted asynchronously, so it's eventually consistent. Work around this by sleepin a
-		// small amount of time.
-		time.Sleep(time.Second * 2)
+		// Access groups are deleted asynchronously. Wait for the API to confirm deletion.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
 
-		_, err := testClient.GetAccessGroup(context.TODO(), client.GetAccessGroupRequest{
+		req := client.GetAccessGroupRequest{
 			TeamID:        teamID,
 			AccessGroupID: rs.Primary.ID,
-		})
-		if err == nil {
-			return fmt.Errorf("expected not_found error, but got no error")
 		}
-		if !client.NotFound(err) {
-			return fmt.Errorf("Unexpected error checking for deleted access group: %s", err)
-		}
+		for {
+			_, err := testClient.GetAccessGroup(ctx, req)
+			if client.NotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("checking deletion of access group %s: %w", req.AccessGroupID, err)
+			}
 
-		return nil
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for access group %s to be deleted: %w", req.AccessGroupID, ctx.Err())
+			case <-ticker.C:
+			}
+		}
 	}
 }
 
