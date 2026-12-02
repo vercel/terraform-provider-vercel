@@ -1,40 +1,43 @@
 ---
 page_title: "Adopt existing Vercel projects"
 description: |-
-  Import an existing Vercel project or manage its protection settings separately.
+  Import a Vercel project or manage its protection settings separately.
 ---
 
 # Adopt existing Vercel projects
 
-Import `vercel_project` if Terraform should manage the project itself. If you only need protection settings, use the standalone resources with the existing project ID. Start with one project.
+Import `vercel_project` to manage the project itself. To manage only protection, use the standalone resources with the project ID.
 
-## Find the projects
+## Find projects
 
-Use [`vercel_projects`](../data-sources/projects) to filter by repository URL, framework, or protection settings. Set `team_id` to override the provider's default team. To look up one project by ID or name, use the [`vercel_project` data source](../data-sources/project).
+Use [`vercel_projects`](../data-sources/projects) to list projects in a team and filter by repository, framework or protection. For one project, look it up by ID or name with [`vercel_project`](../data-sources/project).
 
-Confirm the team and copy the project IDs you want into your configuration. Don't use a live protection filter as `for_each` input. If you filter on `passport_enabled = false`, enabling Passport drops the project from the results and Terraform can plan to destroy the resource that enabled it.
+Copy the IDs you want into your configuration. If `for_each` uses the results of `passport_enabled = false`, enabling Passport can make Terraform plan to destroy the resource that enabled it.
 
-## Import whole projects
+## Import a project
 
-- **One project:** Use the [import examples](../resources/project#import) with the project ID. Specify the owning team if it isn't the provider default. Import by identity requires Terraform 1.12 or later.
-- **Several projects:** With Terraform 1.14 or later, use the [list resource](../list-resources/project) and run `terraform query -generate-config-out=generated.tf` to generate resource and import blocks.
+See the [import examples](../resources/project#import). You can omit the team ID if the provider already uses the owning team.
 
-Compare the configuration with the live project before applying. The API can't return existing passwords, so supply the password if you're managing inline password protection. For an import-only apply, look for **0 to add, 0 to change, 0 to destroy** alongside the imports. Terraform can import and update a resource in the same apply.
+```sh
+terraform import vercel_project.example team_example/prj_example
+```
 
-Destroying `vercel_project` deletes the project. Use `lifecycle.prevent_destroy` to block deletion while the resource stays in configuration.
+For bulk import, use a [list block](../list-resources/project) and `terraform query -generate-config-out=generated.tf` (Terraform 1.14+).
+
+The API can't return existing passwords. Supply the password if you manage it inline. If you use an import block, check the plan shows the imports and **0 to add, 0 to change, 0 to destroy** before applying. Destroying a `vercel_project` resource deletes the project.
 
 ## Move protection to standalone resources
 
-For projects already managed by `vercel_project`, transfer ownership with the flags below. Use one resource per setting, even across states.
+If you already manage the project with `vercel_project`, set the relevant flag to `false` and remove the matching inline settings:
 
-- **[Deployment protection](../resources/project_deployment_protection#adoption-and-removal):** Set `manage_deployment_protection = false` and remove inline Vercel Authentication, password protection, and Trusted IPs. To manage only selected methods, configure those methods without importing. Import takes ownership of every enabled method; omitting one afterward disables it. Leave the write-only password arguments unset to keep the existing password.
-- **[Passport](../resources/project_passport):** Set `manage_passport = false` and remove inline `passport`. Import requires Passport to be enabled. Match the existing Connect application and deployment scope.
-- **[Trusted Sources](../resources/project_trusted_sources#adoption-and-removal):** Set `manage_trusted_sources = false` and remove inline `trusted_sources`. Import first, then match both lists and their rules. Apply replaces both lists, so any entry you leave out is removed. Check the same-repository Vercel CI setting too.
+- **[Deployment protection](../resources/project_deployment_protection#adoption-and-removal)** (`manage_deployment_protection`): To manage only some methods, configure them without importing. Import takes ownership of all enabled methods. After import, leaving out a method disables it. Leave the write-only password unset to keep the existing password.
+- **[Passport](../resources/project_passport)** (`manage_passport`): Import while Passport is enabled. Match the Connect application and deployment scope.
+- **[Trusted Sources](../resources/project_trusted_sources#adoption-and-removal)** (`manage_trusted_sources`): Import and keep both lists and their rules. Apply removes entries you leave out.
 
-If you're only changing ownership, stop if the plan would change live protection. To stop managing a standalone resource without changing Vercel, use a `removed` block with `destroy = false`.
+Stop if the plan changes protection you meant to keep. To drop a standalone resource from state without changing Vercel, use a `removed` block with `destroy = false`.
 
-## Check visible access
+## Check access exceptions
 
-Use the [inventory postcondition example](../data-sources/project_protection_inventory#optional-plan-assertions). Review the inventory and put approved `approval_key` values in configuration. If you build the list from the same live read, every new entry approves itself.
+Use the [inventory postcondition](../data-sources/project_protection_inventory#optional-plan-assertions) with approval keys you've reviewed and saved in configuration. Don't build the allowlist from the same read.
 
-Run a normal plan with refresh enabled and project and team IDs already known. If the read waits until apply, so does the check. A pass means all reported entries were approved. The APIs don't expose every access route, so `complete` is always `false`. See `incomplete_reasons` for known gaps.
+Plan with refresh enabled and known project and team IDs. A passing check covers only the entries the API returned. `complete` is currently always `false`.
