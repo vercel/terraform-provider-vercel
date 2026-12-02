@@ -352,7 +352,7 @@ Required:
 
 Optional:
 
-- `custom_allow` (Attributes Set) Optional overrides for default same-environment matching. Saved rules replace the API defaults for this trusted project. (see [below for nested schema](#nestedatt--trusted_sources--projects--custom_allow))
+- `custom_allow` (Attributes Set) Optional overrides for default same-environment matching. Omit to use the API defaults. An empty set denies access and is only allowed for the current project. (see [below for nested schema](#nestedatt--trusted_sources--projects--custom_allow))
 - `label` (String) A label or description for the trusted project.
 
 <a id="nestedatt--trusted_sources--projects--custom_allow"></a>

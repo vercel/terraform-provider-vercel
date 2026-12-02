@@ -41,7 +41,7 @@ type TrustedSourcesAccessRule struct {
 
 type TrustedSourcesProject struct {
 	Label       *string                    `json:"label,omitempty"`
-	CustomAllow []TrustedSourcesAccessRule `json:"customAllow,omitempty"`
+	CustomAllow []TrustedSourcesAccessRule `json:"customAllow,omitzero"`
 }
 
 type TrustedSourcesOIDCProvider struct {
