@@ -49,17 +49,17 @@ type UpdateProjectStaticIPsRequest struct {
 	Builds    *bool     `json:"builds,omitempty"`
 }
 
-func (c *Client) projectURL(projectID, teamID, suffix string) string {
+func (c *Client) projectURL(version, projectID, teamID, suffix string) string {
 	query := url.Values{}
 	if resolvedTeamID := c.TeamID(teamID); resolvedTeamID != "" {
 		query.Set("teamId", resolvedTeamID)
 	}
-	return urlWithQuery(fmt.Sprintf("%s/v9/projects/%s%s", c.baseURL, url.PathEscape(projectID), suffix), query)
+	return urlWithQuery(fmt.Sprintf("%s/%s/projects/%s%s", c.baseURL, version, url.PathEscape(projectID), suffix), query)
 }
 
 // GetProjectStaticIPs returns a project's Static IPs configuration and the egress IPs of each region.
 func (c *Client) GetProjectStaticIPs(ctx context.Context, projectID, teamID string) (ProjectStaticIPs, error) {
-	requestURL := c.projectURL(projectID, teamID, "")
+	requestURL := c.projectURL("v9", projectID, teamID, "")
 	tflog.Info(ctx, "reading project static ips", map[string]any{"url": requestURL})
 
 	var response projectStaticIPsResponse
@@ -82,7 +82,7 @@ func (c *Client) GetProjectStaticIPs(ctx context.Context, projectID, teamID stri
 
 // SetProjectStaticIPsEnabled opts a project in or out of Static IPs.
 func (c *Client) SetProjectStaticIPsEnabled(ctx context.Context, projectID, teamID string, enabled bool) error {
-	requestURL := c.projectURL(projectID, teamID, "")
+	requestURL := c.projectURL("v9", projectID, teamID, "")
 	tflog.Info(ctx, "updating project static ips opt-in", map[string]any{"url": requestURL, "enabled": enabled})
 
 	type staticIPs struct {
@@ -102,7 +102,7 @@ func (c *Client) SetProjectStaticIPsEnabled(ctx context.Context, projectID, team
 // UpdateProjectStaticIPs sets the regions and builds of a project's Static IPs and returns the
 // resulting configuration. Enabled is not part of the response and is reported as false.
 func (c *Client) UpdateProjectStaticIPs(ctx context.Context, request UpdateProjectStaticIPsRequest) (ProjectStaticIPs, error) {
-	requestURL := c.projectURL(request.ProjectID, request.TeamID, "/shared-connect-links")
+	requestURL := c.projectURL("v1", request.ProjectID, request.TeamID, "/shared-connect-links")
 	body := string(mustMarshal(request))
 	tflog.Info(ctx, "updating project static ips", map[string]any{"url": requestURL, "body": body})
 

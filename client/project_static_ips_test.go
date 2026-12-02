@@ -90,7 +90,7 @@ func TestGetProjectStaticIPsDisabled(t *testing.T) {
 func TestUpdateProjectStaticIPs(t *testing.T) {
 	var payload map[string]any
 	server := staticIPsTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPatch || r.URL.Path != "/v9/projects/prj_123/shared-connect-links" {
+		if r.Method != http.MethodPatch || r.URL.Path != "/v1/projects/prj_123/shared-connect-links" {
 			return false
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
