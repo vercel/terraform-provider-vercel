@@ -6,6 +6,7 @@ description: |-
   Provides a Project resource.
   A Project groups deployments and custom domains. To deploy on Vercel, you need to create a Project.
   For more detailed information, please see the Vercel documentation https://vercel.com/docs/concepts/projects/overview.
+  To bring an existing project or its protection settings under Terraform management, see Adopt existing Vercel projects ../guides/adopt-existing-projects.
   ~> The inline environment field is deprecated and retained for backwards compatibility. Use vercel_project_environment_variables project_environment_variables to manage multiple Environment Variables or vercel_project_environment_variable project_environment_variable to manage a single Environment Variable instead.
   At this time you cannot use a Vercel Project resource with in-line environment in conjunction with any vercel_project_environment_variables or vercel_project_environment_variable resources. Doing so will cause a conflict of settings and will overwrite Environment Variables.
   -> Note: Starting in provider version 4.8.0, environment variables require an explicit sensitive value. Secrets (sensitive = true) are supported in all target environments, including Development. Team environment variable policies are enforced by the Vercel API at apply time.
@@ -18,6 +19,8 @@ Provides a Project resource.
 A Project groups deployments and custom domains. To deploy on Vercel, you need to create a Project.
 
 For more detailed information, please see the [Vercel documentation](https://vercel.com/docs/concepts/projects/overview).
+
+To bring an existing project or its protection settings under Terraform management, see [Adopt existing Vercel projects](../guides/adopt-existing-projects).
 
 ~> The inline `environment` field is deprecated and retained for backwards compatibility. Use [vercel_project_environment_variables](project_environment_variables) to manage multiple Environment Variables or [vercel_project_environment_variable](project_environment_variable) to manage a single Environment Variable instead.
 At this time you cannot use a Vercel Project resource with in-line `environment` in conjunction with any `vercel_project_environment_variables` or `vercel_project_environment_variable` resources. Doing so will cause a conflict of settings and will overwrite Environment Variables.
@@ -117,7 +120,7 @@ resource "vercel_project" "with_trusted_sources" {
 - `environment` (Attributes Set, Deprecated) A set of Environment Variables that should be configured for the project. Deprecated: use `vercel_project_environment_variables` or `vercel_project_environment_variable` instead. Retained for backwards compatibility. (see [below for nested schema](#nestedatt--environment))
 - `framework` (String) The framework that is being used for this project. If omitted, no framework is selected.
 - `function_failover` (Boolean) Automatically failover Serverless Functions to the nearest region. You can customize regions through vercel.json. A new Deployment is required for your changes to take effect.
-- `git_comments` (Attributes) Configuration for Git Comments. When omitted, existing settings are preserved. (see [below for nested schema](#nestedatt--git_comments))
+- `git_comments` (Attributes) Configuration for Git comments. Omitting this attribute or setting it to `null` leaves existing settings unchanged. A `null` value read from Vercel means no explicit override: by default, pull request comments are enabled and commit comments are disabled. To manage these settings explicitly, set both `on_pull_request` and `on_commit`. (see [below for nested schema](#nestedatt--git_comments))
 - `git_fork_protection` (Boolean) Ensures that pull requests targeting your Git repository must be authorized by a member of your Team before deploying if your Project has Environment Variables or if the pull request includes a change to vercel.json. Defaults to `true`.
 - `git_lfs` (Boolean) Enables Git LFS support. Git LFS replaces large files such as audio samples, videos, datasets, and graphics with text pointers inside Git, while storing the file contents on a remote server like GitHub.com or GitHub Enterprise.
 - `git_provider_options` (Attributes) Git provider options (see [below for nested schema](#nestedatt--git_provider_options))
