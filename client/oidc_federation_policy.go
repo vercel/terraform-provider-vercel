@@ -8,7 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
-const oidcFederationPoliciesPath = "/v1/oauth-apps/oidc-federation/policies"
+const oidcFederationPoliciesPath = "/v1/oidc-policies"
 
 type OIDCClaimValue struct {
 	Value     string `json:"value"`
@@ -99,32 +99,17 @@ func (c *Client) CreateOIDCFederationPolicy(ctx context.Context, request CreateO
 	return policy, err
 }
 
-func (c *Client) GetOIDCFederationPolicy(ctx context.Context, policyID, teamID string) (OIDCFederationPolicy, error) {
-	endpoint := c.oidcFederationPoliciesURL(teamID)
+func (c *Client) GetOIDCFederationPolicy(ctx context.Context, policyID, teamID string) (policy OIDCFederationPolicy, err error) {
+	endpoint := c.oidcFederationPolicyURL(teamID, policyID)
 	tflog.Info(ctx, "getting OIDC federation policy", map[string]any{
-		"url":       endpoint,
-		"policy_id": policyID,
+		"url": endpoint,
 	})
-	var response struct {
-		Policies []OIDCFederationPolicy `json:"policies"`
-	}
-	if err := c.doRequest(clientRequest{
+	err = c.doRequest(clientRequest{
 		ctx:    ctx,
 		method: "GET",
 		url:    endpoint,
-	}, &response); err != nil {
-		return OIDCFederationPolicy{}, err
-	}
-	for _, policy := range response.Policies {
-		if policy.PolicyID == policyID {
-			return policy, nil
-		}
-	}
-	return OIDCFederationPolicy{}, APIError{
-		Code:       "not_found",
-		Message:    "OIDC federation policy not found",
-		StatusCode: 404,
-	}
+	}, &policy)
+	return policy, err
 }
 
 func (c *Client) UpdateOIDCFederationPolicy(ctx context.Context, request UpdateOIDCFederationPolicyRequest) (policy OIDCFederationPolicy, err error) {
