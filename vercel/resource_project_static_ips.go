@@ -2,9 +2,10 @@ package vercel
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -13,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
@@ -67,6 +67,8 @@ Static IPs route a project's outbound traffic through a fixed set of egress IP a
 
 Static IPs are available on Pro and Enterprise plans and incur charges on your account. Enabling them requires a token that can manage the team's billing.
 
+To read an existing project's Static IPs, use the [vercel_project_static_ips data source](../data-sources/project_static_ips).
+
 Deleting this resource disconnects every region and turns Static IPs off for the project.`,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -89,9 +91,6 @@ Deleting this resource disconnects every region and turns Static IPs off for the
 				Required:    true,
 				ElementType: types.StringType,
 				Description: fmt.Sprintf("The regions to route outbound traffic through Static IPs in, for example `iad1`. Between 1 and %d regions.", projectStaticIPsMaxRegions),
-				Validators: []validator.Set{
-					setvalidator.SizeBetween(1, projectStaticIPsMaxRegions),
-				},
 			},
 			"builds": schema.BoolAttribute{
 				Optional:    true,
@@ -140,16 +139,52 @@ func (r *projectStaticIPsResource) ValidateConfig(ctx context.Context, req resou
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !config.Builds.ValueBool() || config.Regions.IsUnknown() || config.Regions.IsNull() {
-		return
+	resp.Diagnostics.Append(validateProjectStaticIPsConfig(config)...)
+}
+
+func validateProjectStaticIPsConfig(config ProjectStaticIPs) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if config.Regions.IsUnknown() || config.Regions.IsNull() {
+		return diags
 	}
-	if len(config.Regions.Elements()) > 1 {
-		resp.Diagnostics.AddAttributeError(
+	regions := config.Regions.Elements()
+	if len(regions) < 1 || len(regions) > projectStaticIPsMaxRegions {
+		diags.AddAttributeError(path.Root("regions"), "Invalid Static IPs regions", fmt.Sprintf("Between 1 and %d regions must be specified.", projectStaticIPsMaxRegions))
+	}
+	for _, value := range regions {
+		if value.IsNull() {
+			diags.AddAttributeError(path.Root("regions"), "Invalid Static IPs region", "Regions must not contain null values.")
+			continue
+		}
+		if value.IsUnknown() {
+			continue
+		}
+		region := value.(types.String).ValueString()
+		if len(region) == 0 || len(region) > 4 || strings.TrimSpace(region) != region {
+			diags.AddAttributeError(path.Root("regions"), "Invalid Static IPs region", "Each region must be a non-empty region code of at most 4 characters with no surrounding whitespace, for example iad1.")
+		}
+	}
+	if config.Builds.ValueBool() && len(regions) > 1 {
+		diags.AddAttributeError(
 			path.Root("builds"),
 			"Invalid Static IPs configuration",
 			"Builds can only use Static IPs when the project has a single region.",
 		)
 	}
+	return diags
+}
+
+func (p ProjectStaticIPs) regions(ctx context.Context) ([]string, diag.Diagnostics) {
+	diags := validateProjectStaticIPsConfig(p)
+	if p.Regions.IsNull() || p.Regions.IsUnknown() || p.Builds.IsNull() || p.Builds.IsUnknown() {
+		diags.AddError("Invalid Static IPs configuration", "Regions and builds must be known before applying Static IPs settings.")
+	}
+	if diags.HasError() {
+		return nil, diags
+	}
+	var regions []string
+	diags.Append(p.Regions.ElementsAs(ctx, &regions, false)...)
+	return regions, diags
 }
 
 // ModifyPlan marks the IP addresses as unknown when the regions change, since each region has its own IPs.
@@ -170,13 +205,7 @@ func (r *projectStaticIPsResource) ModifyPlan(ctx context.Context, req resource.
 
 // apply turns builds off with the region change and back on afterwards, because the API
 // rejects removing the region that carries builds.
-func (r *projectStaticIPsResource) apply(ctx context.Context, plan ProjectStaticIPs, diags *diag.Diagnostics) (ProjectStaticIPs, bool) {
-	regions := []string{}
-	diags.Append(plan.Regions.ElementsAs(ctx, &regions, false)...)
-	if diags.HasError() {
-		return ProjectStaticIPs{}, false
-	}
-
+func (r *projectStaticIPsResource) apply(ctx context.Context, plan ProjectStaticIPs, regions []string, diags *diag.Diagnostics) (ProjectStaticIPs, bool) {
 	buildsOff, buildsOn := false, true
 	out, err := r.client.UpdateProjectStaticIPs(ctx, client.UpdateProjectStaticIPsRequest{
 		TeamID:    plan.TeamID.ValueString(),
@@ -211,6 +240,25 @@ func (r *projectStaticIPsResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 
+	regions, diags := plan.regions(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Keep the identity before the first mutation: an opt-in can commit even if its response fails.
+	initial, d := responseToProjectStaticIPs(client.ProjectStaticIPs{
+		TeamID:      r.client.TeamID(plan.TeamID.ValueString()),
+		ProjectID:   plan.ProjectID.ValueString(),
+		Regions:     []string{},
+		IPAddresses: map[string][]string{},
+	})
+	resp.Diagnostics.Append(d...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, initial)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	if err := r.client.SetProjectStaticIPsEnabled(ctx, plan.ProjectID.ValueString(), plan.TeamID.ValueString(), true); err != nil {
 		resp.Diagnostics.AddError(
 			"Error enabling Project Static IPs",
@@ -219,20 +267,7 @@ func (r *projectStaticIPsResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 
-	// Saved before apply, so a failed region change leaves a tainted resource that the next apply turns off.
-	enabled, d := responseToProjectStaticIPs(client.ProjectStaticIPs{
-		TeamID:      r.client.TeamID(plan.TeamID.ValueString()),
-		ProjectID:   plan.ProjectID.ValueString(),
-		Regions:     []string{},
-		IPAddresses: map[string][]string{},
-	})
-	resp.Diagnostics.Append(d...)
-	resp.Diagnostics.Append(resp.State.Set(ctx, enabled)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	result, ok := r.apply(ctx, plan, &resp.Diagnostics)
+	result, ok := r.apply(ctx, plan, regions, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -250,6 +285,18 @@ func (r *projectStaticIPsResource) Read(ctx context.Context, req resource.ReadRe
 	out, err := r.client.GetProjectStaticIPs(ctx, state.ProjectID.ValueString(), state.TeamID.ValueString())
 	if client.NotFound(err) {
 		resp.State.RemoveResource(ctx)
+		return
+	}
+	var missingNetwork *client.ProjectStaticIPsNetworkNotFoundError
+	if errors.As(err, &missingNetwork) {
+		if !out.Enabled {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.AddWarning(
+			"Static IPs network unavailable",
+			fmt.Sprintf("%s. Keeping the last known Static IPs state so the resource can still be destroyed. Retry refresh when the network is available.", err),
+		)
 		return
 	}
 	if err != nil {
@@ -281,7 +328,12 @@ func (r *projectStaticIPsResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
-	result, ok := r.apply(ctx, plan, &resp.Diagnostics)
+	regions, diags := plan.regions(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	result, ok := r.apply(ctx, plan, regions, &resp.Diagnostics)
 	if !ok {
 		return
 	}

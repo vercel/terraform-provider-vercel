@@ -180,6 +180,7 @@ func (p *vercelProvider) DataSources(_ context.Context) []func() datasource.Data
 		newProjectMembersDataSource,
 		newProjectProtectionInventoryDataSource,
 		newProjectRoutesDataSource,
+		newProjectStaticIPsDataSource,
 		newShareableLinkDataSource,
 		newSharedEnvironmentVariableDataSource,
 		newTeamConfigDataSource,

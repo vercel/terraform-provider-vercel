@@ -6,6 +6,7 @@ description: |-
   Provides a Project Static IPs resource.
   Static IPs route a project's outbound traffic through a fixed set of egress IP addresses in each selected region, so the services it calls can allowlist them. For more detail, see the Static IPs documentation https://vercel.com/docs/networking/static-ips.
   Static IPs are available on Pro and Enterprise plans and incur charges on your account. Enabling them requires a token that can manage the team's billing.
+  To read an existing project's Static IPs, use the vercel_project_static_ips data source ../data-sources/project_static_ips.
   Deleting this resource disconnects every region and turns Static IPs off for the project.
 ---
 
@@ -16,6 +17,8 @@ Provides a Project Static IPs resource.
 Static IPs route a project's outbound traffic through a fixed set of egress IP addresses in each selected region, so the services it calls can allowlist them. For more detail, see the [Static IPs documentation](https://vercel.com/docs/networking/static-ips).
 
 Static IPs are available on Pro and Enterprise plans and incur charges on your account. Enabling them requires a token that can manage the team's billing.
+
+To read an existing project's Static IPs, use the [vercel_project_static_ips data source](../data-sources/project_static_ips).
 
 Deleting this resource disconnects every region and turns Static IPs off for the project.
 

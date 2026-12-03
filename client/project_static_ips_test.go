@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -119,9 +120,28 @@ func TestGetProjectStaticIPsNetworkNotFound(t *testing.T) {
 		return true
 	})
 
+	out, err := New("TOKEN").WithBaseURL(server.URL).GetProjectStaticIPs(context.Background(), "prj_123", "team_123")
+	var missingNetwork *ProjectStaticIPsNetworkNotFoundError
+	if !errors.As(err, &missingNetwork) || missingNetwork.NetworkID != "sn-missing" || NotFound(err) {
+		t.Fatalf("GetProjectStaticIPs() error = %v, want a missing network error that is not a project 404", err)
+	}
+	if !out.Enabled || out.ProjectID != "prj_123" {
+		t.Fatalf("GetProjectStaticIPs() lost the billed project configuration: %#v", out)
+	}
+}
+
+func TestGetProjectStaticIPsProjectNotFound(t *testing.T) {
+	server := staticIPsTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v9/projects/prj_123" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Project not found"}}`))
+		return true
+	})
 	_, err := New("TOKEN").WithBaseURL(server.URL).GetProjectStaticIPs(context.Background(), "prj_123", "team_123")
-	if err == nil || NotFound(err) {
-		t.Fatalf("GetProjectStaticIPs() error = %v, want an error that is not a project 404", err)
+	if !NotFound(err) {
+		t.Fatalf("GetProjectStaticIPs() error = %v, want a project 404", err)
 	}
 }
 

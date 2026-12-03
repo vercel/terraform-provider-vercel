@@ -33,6 +33,16 @@ type ProjectStaticIPs struct {
 	IPAddresses map[string][]string
 }
 
+// ProjectStaticIPsNetworkNotFoundError identifies a missing linked network without
+// treating the project's billed Static IPs configuration as deleted.
+type ProjectStaticIPsNetworkNotFoundError struct {
+	NetworkID string
+}
+
+func (e *ProjectStaticIPsNetworkNotFoundError) Error() string {
+	return fmt.Sprintf("Static IPs network %s was not found", e.NetworkID)
+}
+
 type projectStaticIPsResponse struct {
 	StaticIPs *struct {
 		Enabled bool `json:"enabled"`
@@ -74,11 +84,8 @@ func (c *Client) GetProjectStaticIPs(ctx context.Context, projectID, teamID stri
 	}
 
 	out, err := c.projectStaticIPsFromLinks(ctx, projectID, teamID, response.ConnectConfigurations)
-	if err != nil {
-		return ProjectStaticIPs{}, err
-	}
 	out.Enabled = response.StaticIPs != nil && response.StaticIPs.Enabled
-	return out, nil
+	return out, err
 }
 
 // SetProjectStaticIPsEnabled opts a project in or out of Static IPs.
@@ -161,8 +168,11 @@ func (c *Client) projectStaticIPsFromLinks(ctx context.Context, projectID, teamI
 
 	for id, region := range linkRegions {
 		network, err := c.ReadNetwork(ctx, ReadNetworkRequest{NetworkID: id, TeamID: teamID})
+		if NotFound(err) {
+			return out, &ProjectStaticIPsNetworkNotFoundError{NetworkID: id}
+		}
 		if err != nil {
-			return ProjectStaticIPs{}, fmt.Errorf("unable to read the egress IPs of network %s: %v", id, err)
+			return ProjectStaticIPs{}, fmt.Errorf("unable to read the egress IPs of network %s: %w", id, err)
 		}
 		if region == "" {
 			region = network.Region
