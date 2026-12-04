@@ -266,7 +266,7 @@ func (d DNSRecord) toCreateDNSRecordRequest() client.CreateDNSRecordRequest {
 
 	return client.CreateDNSRecordRequest{
 		Domain:     d.Domain.ValueString(),
-		MXPriority: d.MXPriority.ValueInt64(),
+		MXPriority: d.MXPriority.ValueInt64Pointer(),
 		Name:       d.Name.ValueString(),
 		TTL:        d.TTL.ValueInt64(),
 		Type:       d.Type.ValueString(),

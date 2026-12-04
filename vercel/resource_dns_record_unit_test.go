@@ -1,6 +1,7 @@
 package vercel
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -8,6 +9,35 @@ import (
 
 	"github.com/vercel/terraform-provider-vercel/v5/client"
 )
+
+func TestCreateDNSRecordRequestMXPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		recordType string
+		priority   types.Int64
+		want       string
+	}{
+		{"zero", "MX", types.Int64Value(0), "0"},
+		{"positive", "MX", types.Int64Value(10), "10"},
+		{"unset", "TXT", types.Int64Null(), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := DNSRecord{Type: types.StringValue(tc.recordType), MXPriority: tc.priority}
+			body, err := json.Marshal(record.toCreateDNSRecordRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(fields["mxPriority"]); got != tc.want {
+				t.Errorf("mxPriority = %q, want %q (request: %s)", got, tc.want, body)
+			}
+		})
+	}
+}
 
 func TestHTTPSRecordResponsePreservesParams(t *testing.T) {
 	for _, tc := range []struct {
