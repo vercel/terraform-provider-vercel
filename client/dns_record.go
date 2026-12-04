@@ -25,7 +25,7 @@ type HTTPS struct {
 // CreateDNSRecordRequest defines the information necessary to create a DNS record within Vercel.
 type CreateDNSRecordRequest struct {
 	Domain     string `json:"-"`
-	MXPriority int64  `json:"mxPriority,omitempty"`
+	MXPriority *int64 `json:"mxPriority,omitempty"`
 	Name       string `json:"name"`
 	SRV        *SRV   `json:"srv,omitempty"`
 	HTTPS      *HTTPS `json:"https,omitempty"`
