@@ -395,7 +395,7 @@ func (r *perimeterResource) ownerID(ctx context.Context, teamID string) (string,
 func perimeterAPIErrorDetail(err error) string {
 	switch {
 	case client.NotFound(err):
-		return fmt.Sprintf("%s. The Perimeter does not exist, or the team does not have access to the Egress Firewall private beta.", err)
+		return fmt.Sprintf("%s. The Perimeter does not exist.", err)
 	case client.PerimeterConflict(err):
 		return fmt.Sprintf("%s. The Perimeter changed outside of Terraform since it was last read. Run `terraform apply -refresh-only` or plan again, then retry.", err)
 	}
@@ -427,6 +427,10 @@ func (r *perimeterResource) Create(ctx context.Context, req resource.CreateReque
 		DefaultRoute:        cfg.DefaultRoute.toAPI(),
 		Routes:              cfg.routesToAPI(),
 	})
+	if client.NotFound(err) {
+		resp.Diagnostics.AddError("Error creating Perimeter", fmt.Sprintf("Could not create Perimeter %s: %s. The team does not have access to the Egress Firewall private beta.", plan.Name.ValueString(), err))
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating Perimeter", "Could not create Perimeter "+plan.Name.ValueString()+": "+perimeterAPIErrorDetail(err))
 		return

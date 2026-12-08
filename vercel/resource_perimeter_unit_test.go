@@ -27,6 +27,9 @@ type perimeterTestAPI struct {
 	nextID       int
 	puts         int
 	descriptions []string
+	// createDisabled mirrors a team without Egress Firewall access, which can
+	// manage existing Perimeters but not create new ones.
+	createDisabled bool
 }
 
 func newPerimeterTestAPI(t *testing.T) (*perimeterTestAPI, *client.Client) {
@@ -92,6 +95,10 @@ func (a *perimeterTestAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && parts[0] == "" {
+		if a.createDisabled {
+			perimeterTestError(w, 404, "not_found", "Not Found")
+			return
+		}
 		a.nextID++
 		id := fmt.Sprintf("pmtr_%028d", a.nextID)
 		p := &client.Perimeter{
@@ -393,6 +400,40 @@ resource "vercel_perimeter" "test" {
 	if a.puts != 1 {
 		t.Fatalf("expected 1 PUT, got %d", a.puts)
 	}
+}
+
+func TestPerimeterAfterAccessRevoked(t *testing.T) {
+	a, c := newPerimeterTestAPI(t)
+	config := func(name, domain string) string {
+		return fmt.Sprintf(`resource "vercel_perimeter" %q {
+  name = %q
+  policy {
+    allowed_domains = [%q]
+  }
+}
+`, name, name, domain)
+	}
+	revoke := func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.createDisabled = true
+	}
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: projectStaticIPsTestFactories(c),
+		CheckDestroy:             a.checkDestroy,
+		Steps: []tfresource.TestStep{
+			{Config: config("existing", "a.example.com")},
+			{PreConfig: revoke, Config: config("existing", "a.example.com"), PlanOnly: true},
+			{
+				Config: config("existing", "b.example.com"),
+				Check:  tfresource.TestCheckResourceAttr("vercel_perimeter.existing", "version", "2"),
+			},
+			{
+				Config:      config("existing", "b.example.com") + config("another", "c.example.com"),
+				ExpectError: regexp.MustCompile(`does not\s+have access to the Egress Firewall`),
+			},
+		},
+	})
 }
 
 func TestPerimeterChangeMessageOnlyDoesNotWrite(t *testing.T) {
