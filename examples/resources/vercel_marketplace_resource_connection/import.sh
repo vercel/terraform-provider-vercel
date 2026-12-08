@@ -1,0 +1,1 @@
+terraform import vercel_marketplace_resource_connection.portal team_example/store_example/conn_example
