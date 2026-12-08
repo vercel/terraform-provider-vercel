@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -46,6 +47,33 @@ func (m projectPreviewFeedbackPlanModifier) PlanModifyBool(ctx context.Context, 
 	if !resp.Diagnostics.HasError() {
 		resp.PlanValue = planned
 	}
+}
+
+type projectProductionBranchPlanModifier struct{}
+
+func (projectProductionBranchPlanModifier) Description(context.Context) string {
+	return "Preserves the production branch only while the Git repository is unchanged."
+}
+
+func (m projectProductionBranchPlanModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (projectProductionBranchPlanModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.StateValue.IsNull() || !req.ConfigValue.IsNull() || !req.PlanValue.IsUnknown() {
+		return
+	}
+	// The link API supplies the new repository's default branch on relink.
+	for _, field := range []string{"type", "repo"} {
+		sibling := req.Path.ParentPath().AtName(field)
+		var before, after types.String
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, sibling, &before)...)
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, sibling, &after)...)
+		if resp.Diagnostics.HasError() || after.IsUnknown() || !before.Equal(after) {
+			return
+		}
+	}
+	stringplanmodifier.UseNonNullStateForUnknown().PlanModifyString(ctx, req, resp)
 }
 
 func (*projectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {

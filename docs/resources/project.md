@@ -43,6 +43,17 @@ resource "vercel_project" "with_git" {
   }
 }
 
+# Connect the Cursor Origin workspace to your Vercel team before applying.
+resource "vercel_project" "with_cursor_origin" {
+  name      = "example-project-with-origin"
+  framework = "nextjs"
+
+  git_repository = {
+    type = "cursor-origin"
+    repo = "my-workspace/my-repository"
+  }
+}
+
 # A project that is not connected to a git repository.
 # Deployments will need to be created manually through
 # terraform, or via the vercel CLI.
@@ -124,7 +135,7 @@ resource "vercel_project" "with_trusted_sources" {
 - `git_fork_protection` (Boolean) Ensures that pull requests targeting your Git repository must be authorized by a member of your Team before deploying if your Project has Environment Variables or if the pull request includes a change to vercel.json. Defaults to `true`.
 - `git_lfs` (Boolean) Enables Git LFS support. Git LFS replaces large files such as audio samples, videos, datasets, and graphics with text pointers inside Git, while storing the file contents on a remote server like GitHub.com or GitHub Enterprise.
 - `git_provider_options` (Attributes) Git provider options (see [below for nested schema](#nestedatt--git_provider_options))
-- `git_repository` (Attributes) The Git Repository that will be connected to the project. When this is defined, any pushes to the specified connected Git Repository will be automatically deployed. This requires the corresponding Vercel for [Github](https://vercel.com/docs/concepts/git/vercel-for-github), [Gitlab](https://vercel.com/docs/concepts/git/vercel-for-gitlab) or [Bitbucket](https://vercel.com/docs/concepts/git/vercel-for-bitbucket) plugins to be installed. (see [below for nested schema](#nestedatt--git_repository))
+- `git_repository` (Attributes) The Git repository connected to the project. Pushes trigger deployments automatically. Install the corresponding [GitHub](https://vercel.com/docs/concepts/git/vercel-for-github), [GitLab](https://vercel.com/docs/concepts/git/vercel-for-gitlab), or [Bitbucket](https://vercel.com/docs/concepts/git/vercel-for-bitbucket) integration first. For [Cursor Origin](https://vercel.com/changelog/deploy-cursor-origin-repositories-with-vercel-in-public-beta-1IMeRfumXNxrZcHnz7aRRX), connect the Origin workspace to the Vercel team first and use a Vercel token with permission to link repositories as a user. Existing Origin links stay connected when this attribute was previously absent from state and is still omitted. To manage an existing link, declare it here or import the project with a matching block. (see [below for nested schema](#nestedatt--git_repository))
 - `ignore_command` (String) When a commit is pushed to the Git repository that is connected with your Project, its SHA will determine if a new Build has to be issued. If the SHA was deployed before, no new Build will be issued. You can customize this behavior with a command that exits with code 1 (new Build needed) or code 0.
 - `install_command` (String) The install command for this project. If omitted, this value will be automatically detected.
 - `manage_deployment_protection` (Boolean) Whether this resource manages Vercel Authentication, password protection, and Trusted IPs. Defaults to true. Set false and omit those inline attributes when using the standalone vercel_project_deployment_protection resource. All three fields are then omitted from project requests. Passport, bypasses, and the project lifecycle are unaffected.
@@ -213,8 +224,8 @@ Required:
 
 Required:
 
-- `repo` (String) The name of the git repository. For example: `vercel/next.js`.
-- `type` (String) The git provider of the repository. Must be either `github`, `gitlab`, or `bitbucket`.
+- `repo` (String) The name of the Git repository, for example `vercel/next.js`. For Cursor Origin, use `workspace/repository`.
+- `type` (String) The Git provider of the repository. One of `github`, `gitlab`, `bitbucket`, or `cursor-origin`.
 
 Optional:
 

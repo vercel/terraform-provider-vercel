@@ -228,26 +228,27 @@ At this time you cannot use a Vercel Project resource with in-line ` + "`environ
 				},
 			},
 			"git_repository": schema.SingleNestedAttribute{
-				Description:   "The Git Repository that will be connected to the project. When this is defined, any pushes to the specified connected Git Repository will be automatically deployed. This requires the corresponding Vercel for [Github](https://vercel.com/docs/concepts/git/vercel-for-github), [Gitlab](https://vercel.com/docs/concepts/git/vercel-for-gitlab) or [Bitbucket](https://vercel.com/docs/concepts/git/vercel-for-bitbucket) plugins to be installed.",
+				Validators:    []validator.Object{cursorOriginRepositoryValidator{}},
+				Description:   "The Git repository connected to the project. Pushes trigger deployments automatically. Install the corresponding [GitHub](https://vercel.com/docs/concepts/git/vercel-for-github), [GitLab](https://vercel.com/docs/concepts/git/vercel-for-gitlab), or [Bitbucket](https://vercel.com/docs/concepts/git/vercel-for-bitbucket) integration first. For [Cursor Origin](https://vercel.com/changelog/deploy-cursor-origin-repositories-with-vercel-in-public-beta-1IMeRfumXNxrZcHnz7aRRX), connect the Origin workspace to the Vercel team first and use a Vercel token with permission to link repositories as a user. Existing Origin links stay connected when this attribute was previously absent from state and is still omitted. To manage an existing link, declare it here or import the project with a matching block.",
 				Optional:      true,
 				PlanModifiers: []planmodifier.Object{objectplanmodifier.UseNonNullStateForUnknown()},
 				Attributes: map[string]schema.Attribute{
 					"type": schema.StringAttribute{
-						Description: "The git provider of the repository. Must be either `github`, `gitlab`, or `bitbucket`.",
+						Description: "The Git provider of the repository. One of `github`, `gitlab`, `bitbucket`, or `cursor-origin`.",
 						Required:    true,
 						Validators: []validator.String{
-							stringvalidator.OneOf("github", "gitlab", "bitbucket"),
+							stringvalidator.OneOf("github", "gitlab", "bitbucket", client.GitProviderCursorOrigin),
 						},
 					},
 					"repo": schema.StringAttribute{
-						Description: "The name of the git repository. For example: `vercel/next.js`.",
+						Description: "The name of the Git repository, for example `vercel/next.js`. For Cursor Origin, use `workspace/repository`.",
 						Required:    true,
 					},
 					"production_branch": schema.StringAttribute{
 						Description:   "By default, every commit pushed to the main branch will trigger a Production Deployment instead of the usual Preview Deployment. You can switch to a different branch here.",
 						Optional:      true,
 						Computed:      true,
-						PlanModifiers: []planmodifier.String{stringplanmodifier.UseNonNullStateForUnknown()},
+						PlanModifiers: []planmodifier.String{projectProductionBranchPlanModifier{}},
 					},
 					"deploy_hooks": schema.SetNestedAttribute{
 						Description: "Deploy hooks are unique URLs that allow you to trigger a deployment of a given branch. See https://vercel.com/docs/deployments/deploy-hooks for full information.",
@@ -2005,6 +2006,15 @@ func convertResponseToProject(ctx context.Context, response client.ProjectRespon
 	return project, nil
 }
 
+func convertManagedProjectResponse(ctx context.Context, response client.ProjectResponse, project Project, environmentVariables []client.EnvironmentVariable) (Project, error) {
+	// Old provider versions left Origin links out of state. Keep untracked links
+	// out of resource state until configured or imported so an upgrade cannot unlink them.
+	if project.GitRepository.IsNull() && response.Link != nil && response.Link.Type == client.GitProviderCursorOrigin {
+		response.Link = nil
+	}
+	return convertResponseToProject(ctx, response, project, environmentVariables)
+}
+
 func convertProjectResponse(ctx context.Context, response client.ProjectResponse, plan Project, environmentVariables []client.EnvironmentVariable) (Project, error) {
 	fields := plan.coercedFields()
 
@@ -2648,7 +2658,7 @@ func (r *projectResource) Read(ctx context.Context, req resource.ReadRequest, re
 		)
 		return
 	}
-	result, err := convertResponseToProject(ctx, out, state, environmentVariables)
+	result, err := convertManagedProjectResponse(ctx, out, state, environmentVariables)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error converting project response to model",
@@ -2890,26 +2900,10 @@ func (r *projectResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
-	if planGit == nil && stateGit != nil {
-		out, err = r.client.UnlinkGitRepoFromProject(ctx, plan.ID.ValueString(), plan.TeamID.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"Error updating project",
-				fmt.Sprintf(
-					"Could not update project %s %s, unexpected error: %s",
-					state.TeamID.ValueString(),
-					state.ID.ValueString(),
-					err,
-				),
-			)
-			return
-		}
-	}
-
 	wasUnlinked := false
 	if (planGit != nil && planGit.isDifferentRepo(stateGit)) || (planGit == nil && stateGit != nil) {
 		if stateGit != nil {
-			_, err = r.client.UnlinkGitRepoFromProject(ctx, plan.ID.ValueString(), plan.TeamID.ValueString())
+			out, err = r.client.UnlinkGitRepoFromProject(ctx, plan.ID.ValueString(), plan.TeamID.ValueString())
 			wasUnlinked = true
 			if err != nil {
 				resp.Diagnostics.AddError(
@@ -3028,7 +3022,7 @@ func (r *projectResource) Update(ctx context.Context, req resource.UpdateRequest
 		)
 		return
 	}
-	result, err := convertResponseToProject(ctx, out, plan, environmentVariables)
+	result, err := convertManagedProjectResponse(ctx, out, plan, environmentVariables)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error converting project response to model",
