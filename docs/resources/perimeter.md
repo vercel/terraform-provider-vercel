@@ -33,8 +33,7 @@ resource "vercel_network" "iad" {
 }
 
 resource "vercel_perimeter" "payments" {
-  name           = "payments-prod"
-  change_message = "Allow Stripe"
+  name = "payments-prod"
 
   # Only allow TLS connections to these domains. All other traffic is blocked.
   policy {
@@ -74,10 +73,10 @@ resource "vercel_perimeter" "payments" {
 ### Optional
 
 - `authorized_workload` (Block Set) A project, or all projects, whose workloads of the given types can use the Perimeter. Workloads still need to be attached to the Perimeter separately. (see [below for nested schema](#nestedblock--authorized_workload))
-- `change_message` (String) A description of the change, recorded on each version this resource creates. It is not read back from the API.
+- `change_message` (String) A description of the change, recorded on the versions created when the Perimeter is renamed or its configuration is updated. The API does not record a description when the Perimeter is created. It is not read back from the API.
 - `default_route` (Block, Optional) Where allowed traffic leaves Vercel's network when no `route` matches. Omit the block to route directly to the internet. (see [below for nested schema](#nestedblock--default_route))
 - `policy` (Block, Optional) Which destinations workloads can reach. Omit the block, or leave it empty, to allow all public destinations. A policy allows either domains or CIDR ranges, not both. Denied CIDR ranges apply with either. (see [below for nested schema](#nestedblock--policy))
-- `route` (Block Set) Routes traffic matching any of its domains or CIDR ranges differently from `default_route`. Routes have no order: CIDR rules are evaluated before domain rules, and within each kind the most specific match wins. At most one of `default_route` or a `route` may target Secure Compute. (see [below for nested schema](#nestedblock--route))
+- `route` (Block Set) Routes traffic matching any of its domains or CIDR ranges differently from `default_route`. At most one `route` block is supported; it can match both domains and CIDR ranges. At most one of `default_route` or a `route` may target Secure Compute. (see [below for nested schema](#nestedblock--route))
 - `team_id` (String) The ID of the team that owns the Perimeter. Required when configuring a team resource if a default team has not been set in the provider.
 
 ### Read-Only

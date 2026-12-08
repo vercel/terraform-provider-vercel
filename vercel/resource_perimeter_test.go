@@ -129,8 +129,6 @@ func TestAcc_Perimeter(t *testing.T) {
 	suffix := acctest.RandStringFromCharSet(10, "abcdefghijklmnopqrstuvwxyz0123456789")
 
 	withWorkloads := testAccPerimeterConfig(suffix, `
-  change_message = "Created by acceptance test"
-
   policy {
     allowed_domains = ["api.stripe.com", "*.stripe.com"]
     denied_cidrs    = ["198.51.100.0/24"]
@@ -147,6 +145,8 @@ func TestAcc_Perimeter(t *testing.T) {
   }
 `)
 	updated := testAccPerimeterConfig(suffix, `
+  change_message = "Narrowed by acceptance test"
+
   policy {
     allowed_cidrs = ["203.0.113.0/24"]
   }
@@ -200,9 +200,10 @@ data "vercel_perimeter" "by_name" {
 				),
 			},
 			{
-				ResourceName:      "vercel_perimeter.test",
-				ImportState:       true,
-				ImportStateVerify: true,
+				ResourceName:            "vercel_perimeter.test",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"change_message"},
 				ImportStateIdFunc: func(s *terraform.State) (string, error) {
 					rs, ok := s.RootModule().Resources["vercel_perimeter.test"]
 					if !ok {

@@ -9,8 +9,7 @@ resource "vercel_network" "iad" {
 }
 
 resource "vercel_perimeter" "payments" {
-  name           = "payments-prod"
-  change_message = "Allow Stripe"
+  name = "payments-prod"
 
   # Only allow TLS connections to these domains. All other traffic is blocked.
   policy {

@@ -20,12 +20,13 @@ import (
 // perimeterTestAPI is an in-memory Perimeters API with the version checks of
 // the real one.
 type perimeterTestAPI struct {
-	t          *testing.T
-	mu         sync.Mutex
-	perimeters map[string]*client.Perimeter
-	formerName map[string]string
-	nextID     int
-	puts       int
+	t            *testing.T
+	mu           sync.Mutex
+	perimeters   map[string]*client.Perimeter
+	formerName   map[string]string
+	nextID       int
+	puts         int
+	descriptions []string
 }
 
 func newPerimeterTestAPI(t *testing.T) (*perimeterTestAPI, *client.Client) {
@@ -79,6 +80,10 @@ func (a *perimeterTestAPI) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(body.Routes) > 1 {
+		perimeterTestError(w, 400, "bad_request", "routes contains more than one rule")
+		return
+	}
 	for _, wl := range body.AuthorizedWorkloads {
 		if wl.OwnerID != "team_123" {
 			perimeterTestError(w, 400, "bad_request", "authorizedWorkloads contains an invalid workload")
@@ -121,6 +126,9 @@ func (a *perimeterTestAPI) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method != http.MethodDelete {
+		a.descriptions = append(a.descriptions, body.Description)
+	}
 	switch {
 	case r.Method == http.MethodPut:
 		a.puts++
@@ -170,8 +178,7 @@ func (a *perimeterTestAPI) checkDestroy(_ *terraform.State) error {
 
 const perimeterTestFull = `
 resource "vercel_perimeter" "test" {
-  name           = "payments-prod"
-  change_message = "initial"
+  name = "payments-prod"
 
   policy {
     allowed_domains = ["api.stripe.com", "*.stripe.com"]
@@ -205,7 +212,8 @@ resource "vercel_perimeter" "test" {
 
 const perimeterTestUpdated = `
 resource "vercel_perimeter" "test" {
-  name = "payments-renamed"
+  name           = "payments-renamed"
+  change_message = "rename and narrow"
 
   policy {
     allowed_cidrs = ["203.0.113.0/24"]
@@ -273,16 +281,23 @@ func TestPerimeterLifecycle(t *testing.T) {
 						if p.DefaultRoute.DirectInternet == nil || len(p.Routes) != 0 {
 							return fmt.Errorf("routing was not reset: %#v %#v", p.DefaultRoute, p.Routes)
 						}
+						a.mu.Lock()
+						defer a.mu.Unlock()
+						want := []string{"rename and narrow", "rename and narrow"}
+						if strings.Join(a.descriptions, "|") != strings.Join(want, "|") {
+							return fmt.Errorf("descriptions = %q, want %q", a.descriptions, want)
+						}
 						return nil
 					},
 				),
 			},
 			{Config: perimeterTestUpdated, PlanOnly: true},
 			{
-				ResourceName:      "vercel_perimeter.test",
-				ImportState:       true,
-				ImportStateId:     "team_123/payments-renamed",
-				ImportStateVerify: true,
+				ResourceName:            "vercel_perimeter.test",
+				ImportState:             true,
+				ImportStateId:           "team_123/payments-renamed",
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"change_message"},
 			},
 			{
 				Config:      perimeterTestUpdated,
@@ -327,57 +342,56 @@ func TestPerimeterAllowAllShapes(t *testing.T) {
 	}
 }
 
-func TestPerimeterRoutesUnordered(t *testing.T) {
+func TestPerimeterRouteShape(t *testing.T) {
 	a, c := newPerimeterTestAPI(t)
 	// The network ID is unknown at plan time, so the route cannot be paired
 	// with its planned value by content.
-	network := `
+	config := func(cidrs string) string {
+		return fmt.Sprintf(`
 resource "terraform_data" "network" {
   input = "sn_iad"
 }
-`
-	cidrRoute := `
-  route {
-    cidrs = ["203.0.113.0/24"]
-    type  = "direct_internet"
-  }
-`
-	secureComputeRoute := `
+
+resource "vercel_perimeter" "test" {
+  name = "routes"
+
   route {
     domains = ["*.partner.example"]
-    cidrs   = []
+    cidrs   = %s
     type    = "secure_compute"
     secure_compute_network {
       network_id = terraform_data.network.output
       region     = "iad1"
     }
   }
-`
-	config := func(routes ...string) string {
-		return network + `resource "vercel_perimeter" "test" {
-  name = "routes"
-` + strings.Join(routes, "") + "}\n"
+}
+`, cidrs)
 	}
 	tfresource.UnitTest(t, tfresource.TestCase{
 		ProtoV6ProviderFactories: projectStaticIPsTestFactories(c),
 		CheckDestroy:             a.checkDestroy,
 		Steps: []tfresource.TestStep{
 			{
-				Config: config(cidrRoute, secureComputeRoute),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttr("vercel_perimeter.test", "route.#", "2"),
-					tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "route.*", map[string]string{
-						"type":                                "secure_compute",
-						"cidrs.#":                             "0",
-						"secure_compute_network.0.network_id": "sn_iad",
-					}),
-				),
+				Config: config("[]"),
+				Check: tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "route.*", map[string]string{
+					"type":                                "secure_compute",
+					"cidrs.#":                             "0",
+					"secure_compute_network.0.network_id": "sn_iad",
+				}),
 			},
-			{Config: config(secureComputeRoute, cidrRoute), PlanOnly: true},
+			{Config: config("[]"), PlanOnly: true},
+			{
+				Config: config(`["203.0.113.0/24"]`),
+				Check: tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "route.*", map[string]string{
+					"domains.0": "*.partner.example",
+					"cidrs.0":   "203.0.113.0/24",
+				}),
+			},
+			{Config: config(`["203.0.113.0/24"]`), PlanOnly: true},
 		},
 	})
-	if a.puts != 0 {
-		t.Fatalf("expected no PUTs, got %d", a.puts)
+	if a.puts != 1 {
+		t.Fatalf("expected 1 PUT, got %d", a.puts)
 	}
 }
 
@@ -471,6 +485,17 @@ func TestPerimeterValidation(t *testing.T) {
 		"default route without type": {
 			config: `default_route {}`,
 			err:    "is required when the",
+		},
+		"two routes": {
+			config: `route {
+    domains = ["a.example.com"]
+    type    = "direct_internet"
+  }
+  route {
+    cidrs = ["203.0.113.0/24"]
+    type  = "default"
+  }`,
+			err: "must contain at most 1",
 		},
 		"empty route match": {
 			config: `route { type = "default" }`,

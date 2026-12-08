@@ -173,7 +173,7 @@ A Perimeter is the network policy and outbound route behind Egress Firewall. It 
 			},
 			"change_message": schema.StringAttribute{
 				Optional:    true,
-				Description: "A description of the change, recorded on each version this resource creates. It is not read back from the API.",
+				Description: "A description of the change, recorded on the versions created when the Perimeter is renamed or its configuration is updated. The API does not record a description when the Perimeter is created. It is not read back from the API.",
 				Validators:  []validator.String{stringvalidator.LengthAtMost(250)},
 			},
 		},
@@ -230,7 +230,8 @@ A Perimeter is the network policy and outbound route behind Egress Firewall. It 
 				},
 			},
 			"route": schema.SetNestedBlock{
-				Description: "Routes traffic matching any of its domains or CIDR ranges differently from `default_route`. Routes have no order: CIDR rules are evaluated before domain rules, and within each kind the most specific match wins. At most one of `default_route` or a `route` may target Secure Compute.",
+				Description: "Routes traffic matching any of its domains or CIDR ranges differently from `default_route`. At most one `route` block is supported; it can match both domains and CIDR ranges. At most one of `default_route` or a `route` may target Secure Compute.",
+				Validators:  []validator.Set{setvalidator.SizeAtMost(1)},
 				NestedObject: schema.NestedBlockObject{
 					Attributes: map[string]schema.Attribute{
 						"domains": stringSet("Domains to match against the TLS SNI or HTTP Host. Supports a leading wildcard such as `*.example.com`."),
