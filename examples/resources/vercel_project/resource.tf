@@ -11,6 +11,17 @@ resource "vercel_project" "with_git" {
   }
 }
 
+# Connect the Cursor Origin workspace to your Vercel team before applying.
+resource "vercel_project" "with_cursor_origin" {
+  name      = "example-project-with-origin"
+  framework = "nextjs"
+
+  git_repository = {
+    type = "cursor-origin"
+    repo = "my-workspace/my-repository"
+  }
+}
+
 # A project that is not connected to a git repository.
 # Deployments will need to be created manually through
 # terraform, or via the vercel CLI.

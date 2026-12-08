@@ -9,6 +9,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
+const GitProviderCursorOrigin = "cursor-origin"
+
 // GitRepository is the information Vercel requires and surfaces about which git provider and repository
 // a project is linked with.
 type GitRepository struct {
@@ -141,6 +143,13 @@ func (r *ProjectResponse) Repository() *Repository {
 			ProductionBranch: r.Link.ProductionBranch,
 			DeployHooks:      r.Link.DeployHooks,
 		}
+	case GitProviderCursorOrigin:
+		return &Repository{
+			Type:             GitProviderCursorOrigin,
+			Repo:             fmt.Sprintf("%s/%s", r.Link.Owner, r.Link.Repo),
+			ProductionBranch: r.Link.ProductionBranch,
+			DeployHooks:      r.Link.DeployHooks,
+		}
 	case "gitlab":
 		return &Repository{
 			Type:             "gitlab",
@@ -174,7 +183,7 @@ type ProjectResponse struct {
 		// github
 		Org  string `json:"org"`
 		Repo string `json:"repo"`
-		// bitbucket
+		// bitbucket and Cursor Origin
 		Owner string `json:"owner"`
 		Slug  string `json:"slug"`
 		// gitlab
