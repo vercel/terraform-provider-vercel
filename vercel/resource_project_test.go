@@ -698,17 +698,24 @@ func getProjectImportID(n string) resource.ImportStateIdFunc {
 	}
 }
 
-func TestAcc_ProjectImport(t *testing.T) {
-	projectSuffix := acctest.RandString(16)
+func TestAcc_ProjectImportWithDottedName(t *testing.T) {
+	projectSuffix := acctest.RandString(16) + ".example"
+	config := projectConfigWithoutEnv(projectSuffix) + `
+data "vercel_project" "test" {
+  name = vercel_project.test.name
+}
+`
 	resource.Test(t, resource.TestCase{
 
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy:             testAccProjectDestroy(testClient(t), "vercel_project.test", testTeam(t)),
 		Steps: []resource.TestStep{
 			{
-				Config: cfg(projectConfigWithoutEnv(projectSuffix)),
+				Config: cfg(config),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccProjectExists(testClient(t), "vercel_project.test", testTeam(t)),
+					resource.TestCheckResourceAttr("data.vercel_project.test", "name", "test-acc-project-"+projectSuffix),
+					resource.TestCheckResourceAttrPair("data.vercel_project.test", "id", "vercel_project.test", "id"),
 				),
 			},
 			{
