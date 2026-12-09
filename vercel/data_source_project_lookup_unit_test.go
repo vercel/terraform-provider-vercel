@@ -37,6 +37,7 @@ func TestProjectDataSourceLookupValidation(t *testing.T) {
 		{name: "neither", wantErrors: true},
 		{name: "both", project: "existing-project", id: "prj_existing", wantErrors: true},
 		{name: "empty id", id: "", wantErrors: true},
+		{name: "name with dots", project: "example.com"},
 		{name: "invalid name", project: "invalid_name", wantErrors: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
