@@ -45,6 +45,41 @@ func TestProjectBuildMachineTypeAcceptsBasic(t *testing.T) {
 	}
 }
 
+func TestProjectNameValidation(t *testing.T) {
+	res := newProjectResource()
+	resp := &resource.SchemaResponse{}
+	res.Schema(context.Background(), resource.SchemaRequest{}, resp)
+
+	attribute := resp.Schema.Attributes["name"].(resourceschema.StringAttribute)
+	for _, tc := range []struct {
+		name      string
+		wantError bool
+	}{
+		{name: "example-project"},
+		{name: "example.com"},
+		{name: ".", wantError: true},
+		{name: "invalid_name", wantError: true},
+		{name: "Invalid-Name", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hasError := false
+			for _, v := range attribute.Validators {
+				validationResp := &validator.StringResponse{}
+				v.ValidateString(context.Background(), validator.StringRequest{
+					Path:        path.Root("name"),
+					ConfigValue: types.StringValue(tc.name),
+				}, validationResp)
+				if validationResp.Diagnostics.HasError() {
+					hasError = true
+				}
+			}
+			if hasError != tc.wantError {
+				t.Fatalf("validation error = %v, want %v", hasError, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestDataSourceProtectionBypassForAutomationReturnsMultipleBypasses(t *testing.T) {
 	enabled, secrets := dataSourceProtectionBypassForAutomation(client.ProjectResponse{
 		ProtectionBypass: map[string]client.ProtectionBypass{

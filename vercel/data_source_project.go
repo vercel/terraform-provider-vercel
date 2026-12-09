@@ -75,9 +75,10 @@ For more detailed information, please see the [Vercel documentation](https://ver
 				Validators: []validator.String{
 					stringvalidator.ExactlyOneOf(path.MatchRoot("id")),
 					stringvalidator.LengthBetween(1, 52),
+					stringvalidator.NoneOf("."),
 					stringvalidator.RegexMatches(
-						regexp.MustCompile(`^[a-z0-9\-]{0,100}$`),
-						"The name of a Project can only contain up to 100 alphanumeric lowercase characters and hyphens",
+						regexp.MustCompile(`^[a-z0-9.\-]+$`),
+						"Project names can only contain lowercase letters, digits, dots, and hyphens",
 					),
 				},
 				Description: "The name of the project. Specify exactly one of name or id.",
