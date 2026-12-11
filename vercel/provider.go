@@ -379,14 +379,14 @@ func (p *vercelProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		if client.NotFound(err) {
 			resp.Diagnostics.AddError(
 				"Vercel Team not found",
-				"You provided a `team` field on the Vercel provider, but the team could not be found. Please check the team slug or ID is correct and that your api_token has access to the team.",
+				teamLookupErrorDetail(config.Team.ValueString(), err, credentials.useOIDC()),
 			)
 			return
 		}
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Unexpected error reading Vercel Team",
-				fmt.Sprintf("Could not read Vercel Team %s, unexpected error: %s", config.Team.ValueString(), err),
+				teamLookupErrorDetail(config.Team.ValueString(), err, credentials.useOIDC()),
 			)
 			return
 		}
@@ -396,4 +396,17 @@ func (p *vercelProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	resp.DataSourceData = vercelClient
 	resp.ResourceData = vercelClient
 	resp.ListResourceData = vercelClient
+}
+
+// teamLookupErrorDetail returns the detail of the error shown when the team lookup fails.
+// With OIDC, the token exchange for the team already succeeded, so the likely cause is a
+// federation policy whose permissions don't include read:team.
+func teamLookupErrorDetail(team string, err error, useOIDC bool) string {
+	if useOIDC {
+		return fmt.Sprintf("Could not read Vercel Team %s: %s. Please check that the permissions of the OIDC federation policy include read:team.", team, err)
+	}
+	if client.NotFound(err) {
+		return "You provided a `team` field on the Vercel provider, but the team could not be found. Please check the team slug or ID is correct and that your api_token has access to the team."
+	}
+	return fmt.Sprintf("Could not read Vercel Team %s, unexpected error: %s", team, err)
 }

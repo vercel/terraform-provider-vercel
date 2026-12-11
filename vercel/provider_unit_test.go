@@ -2,6 +2,7 @@ package vercel
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"github.com/vercel/terraform-provider-vercel/v5/client"
 )
 
 func TestProviderCredentials(t *testing.T) {
@@ -192,4 +195,45 @@ func diagnosticSummary(diagnostics []*tfprotov6.Diagnostic, severity tfprotov6.D
 		}
 	}
 	return ""
+}
+
+func TestTeamLookupErrorDetail(t *testing.T) {
+	notFound := client.APIError{Code: "not_found", Message: "Team not found", StatusCode: 404}
+	forbidden := client.APIError{Code: "forbidden", Message: "Not authorized", StatusCode: 403}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		useOIDC bool
+		want    string
+	}{
+		{
+			name: "API token, not found",
+			err:  notFound,
+			want: "You provided a `team` field on the Vercel provider, but the team could not be found. Please check the team slug or ID is correct and that your api_token has access to the team.",
+		},
+		{
+			name: "API token, unexpected error",
+			err:  errors.New("boom"),
+			want: "Could not read Vercel Team my-team, unexpected error: boom",
+		},
+		{
+			name:    "OIDC, not found",
+			err:     notFound,
+			useOIDC: true,
+			want:    "Could not read Vercel Team my-team: not_found - Team not found. Please check that the permissions of the OIDC federation policy include read:team.",
+		},
+		{
+			name:    "OIDC, forbidden",
+			err:     forbidden,
+			useOIDC: true,
+			want:    "Could not read Vercel Team my-team: forbidden - Not authorized. Please check that the permissions of the OIDC federation policy include read:team.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := teamLookupErrorDetail("my-team", tc.err, tc.useOIDC)
+			if got != tc.want {
+				t.Fatalf("detail = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
