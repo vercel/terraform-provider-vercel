@@ -99,6 +99,7 @@ func TestProviderConfigWithoutNetworkAccess(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
 		config               map[string]string
+		unknown              []string
 		env                  map[string]string
 		wantValidateError    string
 		wantConfigureError   string
@@ -123,6 +124,12 @@ func TestProviderConfigWithoutNetworkAccess(t *testing.T) {
 			name:               "OIDC token file without team",
 			config:             map[string]string{"oidc_token_file_path": "/token"},
 			wantConfigureError: "Unable to find team",
+		},
+		{
+			name:                 "OIDC token with unknown team",
+			config:               map[string]string{"oidc_token": "oidc-token"},
+			unknown:              []string{"team"},
+			wantConfigureWarning: "Unable to create client",
 		},
 		{
 			name:               "no credentials",
@@ -154,6 +161,9 @@ func TestProviderConfigWithoutNetworkAccess(t *testing.T) {
 				if value, ok := tc.config[name]; ok {
 					attributes[name] = tftypes.NewValue(attributeType, value)
 				}
+			}
+			for _, name := range tc.unknown {
+				attributes[name] = tftypes.NewValue(typ.(tftypes.Object).AttributeTypes[name], tftypes.UnknownValue)
 			}
 			config, err := tfprotov6.NewDynamicValue(typ, tftypes.NewValue(typ, attributes))
 			if err != nil {
