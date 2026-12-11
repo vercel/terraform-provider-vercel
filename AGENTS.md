@@ -9,6 +9,7 @@
 - Lint: `mise run lint` (runs staticcheck, tfproviderlint, gofmt, go vet)
 - Docs: `mise run docs` (generates Terraform docs)
 - Local Terraform on macOS/Linux: `mise run terraform -- <args>` (uses the locally built provider without modifying `~/.terraformrc`)
+- Release: push a `v*` tag on `main` (see "Releasing" in `README.md`)
 
 ## Code Style
 - Package naming: `package vercel` for main code, `package vercel_test` for tests
