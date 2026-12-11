@@ -1271,6 +1271,20 @@ func (p *Project) toUpdateProjectRequest(ctx context.Context, oldName string) (r
 	}, nil
 }
 
+// toUpdateProjectRequestAfterCreation leaves unset trusted sources and options allowlist out of the
+// update that follows a create: a new project has neither, and sending an explicit null still
+// needs the permission to update them, which an OIDC access token may not have.
+func (p *Project) toUpdateProjectRequestAfterCreation(ctx context.Context, oldName string) (client.UpdateProjectRequest, diag.Diagnostics) {
+	req, diags := p.toUpdateProjectRequest(ctx, oldName)
+	if p.TrustedSources.IsNull() || p.TrustedSources.IsUnknown() {
+		req.TrustedSources = nil
+	}
+	if p.OptionsAllowlist.IsNull() || p.OptionsAllowlist.IsUnknown() {
+		req.OptionsAllowlist = nil
+	}
+	return req, diags
+}
+
 // EnvironmentItem reflects the state terraform stores internally for a project's environment variable.
 type EnvironmentItem struct {
 	Target               types.Set    `tfsdk:"target"`
@@ -2545,7 +2559,7 @@ func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest
 		if plan.VercelAuthentication.IsNull() || plan.VercelAuthentication.IsUnknown() {
 			updatePlan.VercelAuthentication = result.VercelAuthentication
 		}
-		req, diags := updatePlan.toUpdateProjectRequest(ctx, plan.Name.ValueString())
+		req, diags := updatePlan.toUpdateProjectRequestAfterCreation(ctx, plan.Name.ValueString())
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return
