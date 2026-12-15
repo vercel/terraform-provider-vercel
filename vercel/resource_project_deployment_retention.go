@@ -220,8 +220,12 @@ func (r *projectDeploymentRetentionResource) Read(ctx context.Context, req resou
 
 	out, err := r.client.GetDeploymentRetention(ctx, state.ProjectID.ValueString(), state.TeamID.ValueString())
 	if client.NotFound(err) {
-		resp.State.RemoveResource(ctx)
-		return
+		// Only drop the resource when the project is gone, not on any 404 from the retention route.
+		_, projectErr := r.client.GetProject(ctx, state.ProjectID.ValueString(), state.TeamID.ValueString())
+		if client.NotFound(projectErr) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
 	}
 	if err != nil {
 		resp.Diagnostics.AddError(
