@@ -174,5 +174,8 @@ func (c *Client) exchangeOIDCToken(ctx context.Context) (accessToken string, exp
 	if err := json.Unmarshal(body, &token); err != nil || token.AccessToken == "" {
 		return "", 0, errors.New("the response does not contain an access token")
 	}
+	if token.ExpiresIn <= 0 {
+		return "", 0, errors.New("the response does not contain a positive expires_in")
+	}
 	return token.AccessToken, time.Duration(token.ExpiresIn) * time.Second, nil
 }

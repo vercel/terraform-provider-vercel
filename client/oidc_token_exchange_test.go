@@ -137,6 +137,18 @@ func TestOIDCClientReportsFailedExchange(t *testing.T) {
 			want:   "the response does not contain an access token",
 		},
 		{
+			name:   "response without an expiry",
+			status: http.StatusOK,
+			body:   `{"access_token":"access-1","token_type":"Bearer"}`,
+			want:   "the response does not contain a positive expires_in",
+		},
+		{
+			name:   "response with a zero expiry",
+			status: http.StatusOK,
+			body:   `{"access_token":"access-1","token_type":"Bearer","expires_in":0}`,
+			want:   "the response does not contain a positive expires_in",
+		},
+		{
 			name:         "unreadable OIDC token",
 			subjectToken: func() (string, error) { return "", fmt.Errorf("reading the OIDC token file: missing") },
 			want:         "reading the OIDC token file: missing",

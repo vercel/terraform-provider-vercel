@@ -93,3 +93,21 @@ Building the documentation generates markdown in the `docs` folder, ready for de
 - To view the documentation:
 
   Paste `/docs` Markdown file content into [https://registry.terraform.io/tools/doc-preview](https://registry.terraform.io/tools/doc-preview)
+
+## Releasing
+
+Releases are cut by pushing a `v*` tag on `main`:
+
+1. Pick the next version from the commits since the last tag (`git describe --tags --abbrev=0`): a `feat` bumps the minor version, a `fix` bumps the patch version.
+2. Tag the latest `main` and push the tag:
+
+   ```sh
+   git checkout main && git pull
+   git tag v5.32.0
+   git push origin v5.32.0
+   ```
+
+3. The [release workflow](.github/workflows/release.yml) runs GoReleaser, which builds the provider for every platform, GPG-signs the checksums and creates the GitHub release with a changelog generated from the commits since the previous tag.
+4. The [Terraform Registry](https://registry.terraform.io/providers/vercel/vercel) picks up the new GitHub release by itself within a few minutes.
+
+To check it worked, watch the run with `gh run watch`, then look for the new version on the [GitHub releases page](https://github.com/vercel/terraform-provider-vercel/releases) and the registry.
