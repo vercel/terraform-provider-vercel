@@ -28,6 +28,8 @@ const (
 	oidcTokenEnv         = "VERCEL_TERRAFORM_OIDC_TOKEN"
 	oidcTokenFilePathEnv = "VERCEL_TERRAFORM_OIDC_TOKEN_FILE_PATH"
 	oidcPolicyIDEnv      = "VERCEL_TERRAFORM_OIDC_POLICY_ID"
+
+	tfcWorkloadIdentityTokenEnv = "TFC_WORKLOAD_IDENTITY_TOKEN_VERCEL"
 )
 
 type vercelProvider struct{}
@@ -58,7 +60,7 @@ Use the navigation to the left to read about the available resources.
 			},
 			"oidc_token": schema.StringAttribute{
 				Optional:    true,
-				Description: "An OIDC token issued by an external identity provider, such as your CI/CD provider, to exchange for a short-lived Vercel access token instead of using an `api_token`. This can also be specified with the `" + oidcTokenEnv + "` shell environment variable. Requires `team`, and an OIDC federation policy for the Vercel CLI on that team that matches the token.",
+				Description: "An OIDC token issued by an external identity provider, such as your CI/CD provider, to exchange for a short-lived Vercel access token instead of using an `api_token`. This can also be specified with the `" + oidcTokenEnv + "` shell environment variable, or on HCP Terraform with the `" + tfcWorkloadIdentityTokenEnv + "` workload identity token. Requires `team`, and an OIDC federation policy for the Vercel CLI on that team that matches the token.",
 				Sensitive:   true,
 			},
 			"oidc_token_file_path": schema.StringAttribute{
@@ -270,7 +272,14 @@ func (config providerData) credentials() providerCredentials {
 	if oidcToken := os.Getenv(oidcTokenEnv); oidcToken != "" {
 		return providerCredentials{oidcToken: oidcToken}
 	}
-	return providerCredentials{oidcTokenFilePath: os.Getenv(oidcTokenFilePathEnv)}
+	if oidcTokenFilePath := os.Getenv(oidcTokenFilePathEnv); oidcTokenFilePath != "" {
+		return providerCredentials{oidcTokenFilePath: oidcTokenFilePath}
+	}
+	// HCP Terraform injects this when the workspace sets
+	// TFC_WORKLOAD_IDENTITY_AUDIENCE_VERCEL. The untagged
+	// TFC_WORKLOAD_IDENTITY_TOKEN is not read: its audience is shared by every
+	// consumer of the workspace's generic workload identity token.
+	return providerCredentials{oidcToken: os.Getenv(tfcWorkloadIdentityTokenEnv)}
 }
 
 func (c providerCredentials) useOIDC() bool {
