@@ -333,6 +333,13 @@ func (p *vercelProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	var vercelClient *client.Client
 	switch {
 	case credentials.useOIDC():
+		if config.Team.IsUnknown() {
+			resp.Diagnostics.AddWarning(
+				"Unable to create client",
+				"Cannot use unknown value as team",
+			)
+			return
+		}
 		if config.Team.ValueString() == "" {
 			resp.Diagnostics.AddError(
 				"Unable to find team",
