@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -234,5 +235,47 @@ func TestOIDCClientKeepsAccessTokenUntilItExpiresWhenRenewalFails(t *testing.T) 
 	_, err := c.GetTeam(context.Background(), "team_123")
 	if want := "exchanging OIDC token for a Vercel access token: 503 Service Unavailable"; err == nil || err.Error() != want {
 		t.Fatalf("GetTeam() error = %v, want %q once the access token expired", err, want)
+	}
+}
+
+func TestOIDCClientKeepsAccessTokenWhenRenewalHangs(t *testing.T) {
+	var exchanges atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != oidcTokenExchangePath {
+			if authorization := r.Header.Get("Authorization"); authorization != "Bearer access-1" {
+				t.Errorf("Authorization = %q, want the access token still valid", authorization)
+			}
+			fmt.Fprint(w, `{"id":"team_123"}`)
+			return
+		}
+		if exchanges.Add(1) > 1 {
+			<-release
+			return
+		}
+		fmt.Fprint(w, `{"access_token":"access-1","token_type":"Bearer","expires_in":600}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	c := NewWithOIDC(OIDCConfig{
+		ClientID:     "cl_123",
+		Team:         "acme",
+		SubjectToken: func() (string, error) { return "oidc-token", nil },
+	}).WithBaseURL(server.URL)
+	c.oidc.timeout = 100 * time.Millisecond
+	if err := c.Authenticate(context.Background()); err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+
+	c.oidc.refreshAt = time.Now()
+	start := time.Now()
+	if _, err := c.GetTeam(context.Background(), "team_123"); err != nil {
+		t.Fatalf("GetTeam() error = %v, want none while the access token is valid", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("GetTeam() took %s, want the hung renewal to time out", elapsed)
+	}
+	if got := exchanges.Load(); got != 2 {
+		t.Fatalf("exchanges = %d, want 2", got)
 	}
 }

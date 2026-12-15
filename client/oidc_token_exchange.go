@@ -23,6 +23,10 @@ const (
 	// oidcTokenRefreshRetryInterval is how long to wait after a failed exchange
 	// before trying again, while the current access token is still valid.
 	oidcTokenRefreshRetryInterval = 10 * time.Second
+	// oidcTokenExchangeTimeout bounds a single exchange, well below
+	// oidcTokenRefreshLeeway, so a token endpoint that does not answer fails
+	// fast and the current access token keeps being used until it expires.
+	oidcTokenExchangeTimeout = 30 * time.Second
 )
 
 // errOIDCTokenExchange marks an error as a failure to authenticate, which
@@ -46,7 +50,8 @@ type OIDCConfig struct {
 }
 
 type oidcTokenSource struct {
-	config OIDCConfig
+	config  OIDCConfig
+	timeout time.Duration
 
 	mu          sync.Mutex
 	accessToken string
@@ -59,7 +64,7 @@ type oidcTokenSource struct {
 // the first request, and again whenever the access token is about to expire.
 func NewWithOIDC(config OIDCConfig) *Client {
 	c := New("")
-	c.oidc = &oidcTokenSource{config: config}
+	c.oidc = &oidcTokenSource{config: config, timeout: oidcTokenExchangeTimeout}
 	return c
 }
 
@@ -133,6 +138,8 @@ func (c *Client) exchangeOIDCToken(ctx context.Context) (accessToken string, exp
 		"team":      config.Team,
 		"policy_id": config.PolicyID,
 	})
+	ctx, cancel := context.WithTimeout(ctx, c.oidc.timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", 0, err
