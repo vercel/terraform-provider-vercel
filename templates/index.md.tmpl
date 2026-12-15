@@ -32,4 +32,12 @@ When authenticating with OIDC:
 - Prefer the environment variables to Terraform variables for the OIDC token. Terraform saves variable values in plan files, so applying a saved plan would exchange the OIDC token from the time of the plan, which may have expired.
 - Environment variables are only read when the provider configuration sets none of `api_token`, `oidc_token` and `oidc_token_file_path`. `VERCEL_API_TOKEN` takes precedence over the OIDC ones, and the provider warns when both are set.
 
+### Terraform Cloud / HCP Terraform
+
+The provider also reads the [workload identity token](https://developer.hashicorp.com/terraform/cloud-docs/dynamic-provider-credentials/workload-identity-tokens) that HCP Terraform injects in `TFC_WORKLOAD_IDENTITY_TOKEN_VERCEL`, after every other source above. To use it:
+
+1. Set the `TFC_WORKLOAD_IDENTITY_AUDIENCE_VERCEL` environment variable on the workspace, for example to `https://vercel.com/api/login/oauth/token`. HCP Terraform then gives every plan and apply a token with that audience. The untagged `TFC_WORKLOAD_IDENTITY_TOKEN` is not read, because its audience is shared by every consumer of the workspace's generic token.
+2. Create the federation policy with issuer `https://app.terraform.io`, and claims that match the audience and the workspace, such as `terraform_organization_name`, `terraform_workspace_name` and `terraform_run_phase`.
+3. Set `team` in the provider configuration, and leave `api_token` and `VERCEL_API_TOKEN` unset.
+
 {{ .SchemaMarkdown | trimspace }}
