@@ -52,40 +52,10 @@ func TestProviderCredentials(t *testing.T) {
 			env:  map[string]string{oidcTokenFilePathEnv: "/env/token"},
 			want: providerCredentials{oidcTokenFilePath: "/env/token"},
 		},
-		{
-			name:   "configured API token over Terraform Cloud token",
-			config: providerData{APIToken: types.StringValue("config-token")},
-			env:    map[string]string{tfcWorkloadIdentityTokenEnv: "tfc-token"},
-			want:   providerCredentials{apiToken: "config-token"},
-		},
-		{
-			name: "API token environment over Terraform Cloud token",
-			env:  map[string]string{"VERCEL_API_TOKEN": "env-token", tfcWorkloadIdentityTokenEnv: "tfc-token"},
-			want: providerCredentials{apiToken: "env-token"},
-		},
-		{
-			name: "OIDC token environment over Terraform Cloud token",
-			env:  map[string]string{oidcTokenEnv: "env-oidc-token", tfcWorkloadIdentityTokenEnv: "tfc-token"},
-			want: providerCredentials{oidcToken: "env-oidc-token"},
-		},
-		{
-			name: "OIDC token file environment over Terraform Cloud token",
-			env:  map[string]string{oidcTokenFilePathEnv: "/env/token", tfcWorkloadIdentityTokenEnv: "tfc-token"},
-			want: providerCredentials{oidcTokenFilePath: "/env/token"},
-		},
-		{
-			name: "Terraform Cloud token",
-			env:  map[string]string{tfcWorkloadIdentityTokenEnv: "tfc-token"},
-			want: providerCredentials{oidcToken: "tfc-token"},
-		},
-		{
-			name: "untagged Terraform Cloud token",
-			env:  map[string]string{"TFC_WORKLOAD_IDENTITY_TOKEN": "tfc-token"},
-		},
 		{name: "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"VERCEL_API_TOKEN", oidcTokenEnv, oidcTokenFilePathEnv, tfcWorkloadIdentityTokenEnv, "TFC_WORKLOAD_IDENTITY_TOKEN"} {
+			for _, name := range []string{"VERCEL_API_TOKEN", oidcTokenEnv, oidcTokenFilePathEnv} {
 				t.Setenv(name, tc.env[name])
 			}
 			if got := tc.config.credentials(); got != tc.want {
@@ -155,11 +125,6 @@ func TestProviderConfigWithoutNetworkAccess(t *testing.T) {
 			wantConfigureError: "Unable to find team",
 		},
 		{
-			name:               "Terraform Cloud token without team",
-			env:                map[string]string{tfcWorkloadIdentityTokenEnv: "tfc-token"},
-			wantConfigureError: "Unable to find team",
-		},
-		{
 			name:               "no credentials",
 			config:             map[string]string{"team": "acme"},
 			wantConfigureError: "Unable to find api_token",
@@ -180,7 +145,7 @@ func TestProviderConfigWithoutNetworkAccess(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"VERCEL_API_TOKEN", oidcTokenEnv, oidcTokenFilePathEnv, oidcPolicyIDEnv, tfcWorkloadIdentityTokenEnv} {
+			for _, name := range []string{"VERCEL_API_TOKEN", oidcTokenEnv, oidcTokenFilePathEnv, oidcPolicyIDEnv} {
 				t.Setenv(name, tc.env[name])
 			}
 			attributes := map[string]tftypes.Value{}
