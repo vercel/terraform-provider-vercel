@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -226,7 +227,7 @@ func TestOIDCClientKeepsAccessTokenUntilItExpiresWhenRenewalFails(t *testing.T) 
 }
 
 func TestOIDCClientKeepsAccessTokenWhenRenewalHangs(t *testing.T) {
-	exchanges := 0
+	var exchanges atomic.Int32
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != oidcTokenExchangePath {
@@ -236,8 +237,7 @@ func TestOIDCClientKeepsAccessTokenWhenRenewalHangs(t *testing.T) {
 			fmt.Fprint(w, `{"id":"team_123"}`)
 			return
 		}
-		exchanges++
-		if exchanges > 1 {
+		if exchanges.Add(1) > 1 {
 			<-release
 			return
 		}
@@ -263,7 +263,7 @@ func TestOIDCClientKeepsAccessTokenWhenRenewalHangs(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("GetTeam() took %s, want the hung renewal to time out", elapsed)
 	}
-	if exchanges != 2 {
-		t.Fatalf("exchanges = %d, want 2", exchanges)
+	if got := exchanges.Load(); got != 2 {
+		t.Fatalf("exchanges = %d, want 2", got)
 	}
 }
