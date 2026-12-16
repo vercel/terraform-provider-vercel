@@ -2,7 +2,9 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -29,15 +31,6 @@ type DeploymentExpirationResponse struct {
 	TeamID string `json:"-"`
 }
 
-type deploymentExpirationResponse struct {
-	DeploymentExpiration struct {
-		Expiration           string `json:"expiration"`
-		ExpirationProduction string `json:"expirationProduction"`
-		ExpirationCanceled   string `json:"expirationCanceled"`
-		ExpirationErrored    string `json:"expirationErrored"`
-	} `json:"deploymentExpiration"`
-}
-
 var DeploymentRetentionDaysToString = map[int]string{
 	1:     "1d",
 	7:     "1w",
@@ -60,70 +53,158 @@ var DeploymentRetentionStringToDays = map[string]int{
 	"unlimited": 36500,
 }
 
-func (d deploymentExpirationResponse) toDeploymentExpirationResponse(teamID string) DeploymentExpirationResponse {
+type deploymentRetentionValue struct {
+	PreviewDays                 int `json:"previewDays"`
+	ProductionDays              int `json:"productionDays"`
+	CanceledDays                int `json:"canceledDays"`
+	ErroredDays                 int `json:"erroredDays"`
+	ProductionDeploymentsToKeep int `json:"productionDeploymentsToKeep"`
+}
+
+type deploymentRetentionTarget struct {
+	Level string `json:"level"`
+	ID    string `json:"id"`
+}
+
+type deploymentRetentionPatchRequest struct {
+	Target deploymentRetentionTarget `json:"target"`
+	Value  deploymentRetentionValue  `json:"value"`
+}
+
+type deploymentRetentionResponse struct {
+	Value deploymentRetentionValue `json:"value"`
+}
+
+func (v deploymentRetentionValue) toDeploymentExpirationResponse(teamID string) DeploymentExpirationResponse {
 	return DeploymentExpirationResponse{
 		DeploymentExpiration: DeploymentExpiration{
-			ExpirationPreview:    DeploymentRetentionStringToDays[d.DeploymentExpiration.Expiration],
-			ExpirationProduction: DeploymentRetentionStringToDays[d.DeploymentExpiration.ExpirationProduction],
-			ExpirationCanceled:   DeploymentRetentionStringToDays[d.DeploymentExpiration.ExpirationCanceled],
-			ExpirationErrored:    DeploymentRetentionStringToDays[d.DeploymentExpiration.ExpirationErrored],
+			ExpirationPreview:    v.PreviewDays,
+			ExpirationProduction: v.ProductionDays,
+			ExpirationCanceled:   v.CanceledDays,
+			ExpirationErrored:    v.ErroredDays,
 		},
 		TeamID: teamID,
 	}
 }
 
-// UpdateDeploymentRetention will update an existing deployment retention to the latest information.
-func (c *Client) UpdateDeploymentRetention(ctx context.Context, request UpdateDeploymentRetentionRequest) (DeploymentExpirationResponse, error) {
-	url := fmt.Sprintf("%s/v9/projects/%s/deployment-expiration", c.baseURL, request.ProjectID)
-	if c.TeamID(request.TeamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(request.TeamID))
+// retentionDays converts a retention option such as "1m" to days. An empty
+// option keeps the current value.
+func retentionDays(option string, current int) (int, error) {
+	if option == "" {
+		return current, nil
 	}
-	payload := string(mustMarshal(request.DeploymentRetention))
-
-	tflog.Info(ctx, "updating deployment expiration", map[string]any{
-		"url":     url,
-		"payload": payload,
-	})
-	var d deploymentExpirationResponse
-	err := c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "PATCH",
-		url:    url,
-		body:   payload,
-	}, &d)
-	return d.toDeploymentExpirationResponse(c.TeamID(request.TeamID)), err
+	days, ok := DeploymentRetentionStringToDays[option]
+	if !ok {
+		return 0, fmt.Errorf("invalid deployment retention %q", option)
+	}
+	return days, nil
 }
 
-// GetDeploymentRetention returns the deployment retention for a given project.
-func (c *Client) GetDeploymentRetention(ctx context.Context, projectID, teamID string) (d DeploymentExpirationResponse, err error) {
-	url := fmt.Sprintf("%s/v2/projects/%s", c.baseURL, projectID)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
+// deploymentRetentionTeamID returns the team to send to /v1/settings/deployment-retention,
+// which always needs one. Without a configured team it uses the token's default team.
+func (c *Client) deploymentRetentionTeamID(ctx context.Context, teamID string) (string, error) {
+	if id := c.TeamID(teamID); id != "" {
+		return id, nil
 	}
+	user, err := c.GetUser(ctx)
+	if err != nil {
+		return "", fmt.Errorf("unable to resolve the default team: %w", err)
+	}
+	if user.DefaultTeamID == "" {
+		return "", fmt.Errorf("no team_id is configured and the token has no default team")
+	}
+	return user.DefaultTeamID, nil
+}
+
+func (c *Client) getDeploymentRetentionValue(ctx context.Context, projectID, teamID string, raw bool) (deploymentRetentionValue, error) {
+	query := url.Values{}
+	query.Set("level", "project")
+	query.Set("id", projectID)
+	query.Set("teamId", teamID)
+	if raw {
+		query.Set("raw", "true")
+	}
+	u := fmt.Sprintf("%s/v1/settings/deployment-retention?%s", c.baseURL, query.Encode())
 
 	tflog.Info(ctx, "getting deployment retention", map[string]any{
-		"url": url,
+		"url": u,
 	})
-	var p ProjectResponse
-	err = c.doRequest(clientRequest{
+	var r deploymentRetentionResponse
+	err := c.doRequest(clientRequest{
 		ctx:    ctx,
 		method: "GET",
-		url:    url,
+		url:    u,
 		body:   "",
-	}, &p)
-	if p.DeploymentExpiration == nil {
-		return DeploymentExpirationResponse{
-			DeploymentExpiration: DeploymentExpiration{
-				ExpirationPreview:    36500,
-				ExpirationProduction: 36500,
-				ExpirationCanceled:   36500,
-				ExpirationErrored:    36500,
-			},
-			TeamID: c.TeamID(teamID),
-		}, nil
+	}, &r)
+	return r.Value, err
+}
+
+// UpdateDeploymentRetention will update an existing deployment retention to the latest information.
+func (c *Client) UpdateDeploymentRetention(ctx context.Context, request UpdateDeploymentRetentionRequest) (DeploymentExpirationResponse, error) {
+	teamID, err := c.deploymentRetentionTeamID(ctx, request.TeamID)
+	if err != nil {
+		return DeploymentExpirationResponse{}, err
 	}
-	return DeploymentExpirationResponse{
-		DeploymentExpiration: *p.DeploymentExpiration,
-		TeamID:               c.TeamID(teamID),
-	}, err
+	// The value is replaced as a whole, so carry over the fields Terraform doesn't manage.
+	current, err := c.getDeploymentRetentionValue(ctx, request.ProjectID, teamID, false)
+	if err != nil {
+		return DeploymentExpirationResponse{}, err
+	}
+	value := current
+	r := request.DeploymentRetention
+	if value.PreviewDays, err = retentionDays(r.ExpirationPreview, current.PreviewDays); err != nil {
+		return DeploymentExpirationResponse{}, err
+	}
+	if value.ProductionDays, err = retentionDays(r.ExpirationProduction, current.ProductionDays); err != nil {
+		return DeploymentExpirationResponse{}, err
+	}
+	if value.CanceledDays, err = retentionDays(r.ExpirationCanceled, current.CanceledDays); err != nil {
+		return DeploymentExpirationResponse{}, err
+	}
+	if value.ErroredDays, err = retentionDays(r.ExpirationErrored, current.ErroredDays); err != nil {
+		return DeploymentExpirationResponse{}, err
+	}
+
+	u := fmt.Sprintf("%s/v1/settings/deployment-retention?teamId=%s", c.baseURL, url.QueryEscape(teamID))
+	payload := string(mustMarshal(deploymentRetentionPatchRequest{
+		Target: deploymentRetentionTarget{Level: "project", ID: request.ProjectID},
+		Value:  value,
+	}))
+
+	tflog.Info(ctx, "updating deployment retention", map[string]any{
+		"url":     u,
+		"payload": payload,
+	})
+	var d deploymentRetentionResponse
+	err = c.doRequest(clientRequest{
+		ctx:    ctx,
+		method: "PATCH",
+		url:    u,
+		body:   payload,
+	}, &d)
+	return d.Value.toDeploymentExpirationResponse(c.TeamID(request.TeamID)), err
+}
+
+// GetDeploymentRetention returns the deployment retention set on a given project.
+// A project with none set reads as unlimited.
+func (c *Client) GetDeploymentRetention(ctx context.Context, projectID, teamID string) (d DeploymentExpirationResponse, err error) {
+	resolvedTeamID, err := c.deploymentRetentionTeamID(ctx, teamID)
+	if err != nil {
+		return d, err
+	}
+	value, err := c.getDeploymentRetentionValue(ctx, projectID, resolvedTeamID, true)
+	var apiErr APIError
+	if errors.As(err, &apiErr) && apiErr.Code == "setting_not_declared" {
+		value = deploymentRetentionValue{
+			PreviewDays:    36500,
+			ProductionDays: 36500,
+			CanceledDays:   36500,
+			ErroredDays:    36500,
+		}
+		err = nil
+	}
+	if err != nil {
+		return d, err
+	}
+	return value.toDeploymentExpirationResponse(c.TeamID(teamID)), nil
 }

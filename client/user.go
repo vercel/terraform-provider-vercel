@@ -9,9 +9,10 @@ import (
 
 // User represents the authenticated Vercel user.
 type User struct {
-	ID       string `json:"id"`
-	Email    string `json:"email"`
-	Username string `json:"username"`
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	Username      string `json:"username"`
+	DefaultTeamID string `json:"defaultTeamId"`
 }
 
 // GetUser returns the user associated with the current authentication token.
