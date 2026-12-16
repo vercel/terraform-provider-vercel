@@ -10,6 +10,14 @@ resource "vercel_domain" "hosted" {
   zone = true
 }
 
+# Create a TXT record at _verification.example.org once the zone is ready.
+resource "vercel_dns_record" "verification" {
+  domain = vercel_domain.hosted.name
+  name   = "_verification"
+  type   = "TXT"
+  value  = "replace-with-your-verification-token"
+}
+
 output "nameservers_for_registrar" {
   value = vercel_domain.hosted.intended_nameservers
 }
