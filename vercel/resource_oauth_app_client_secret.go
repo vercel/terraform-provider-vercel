@@ -3,6 +3,7 @@ package vercel
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -116,43 +117,35 @@ func (r *oauthAppClientSecretResource) Create(ctx context.Context, req resource.
 		)
 		return
 	}
-	if len(out.ClientSecret) < 4 {
+	if out.ID == "" || out.LastFourChars == "" {
 		resp.Diagnostics.AddError(
 			"Error creating OAuth App Client Secret",
-			"The API returned an unexpectedly short client secret.",
+			"The API response did not include the client secret's id and last four characters.",
 		)
 		return
 	}
 
-	// The app always belongs to a team; read it back so team_id resolves even
-	// when relying on the provider's default team.
-	app, err := r.client.GetOAuthApp(ctx, plan.OAuthAppID.ValueString(), plan.TeamID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error creating OAuth App Client Secret",
-			"Could not read OAuth App after creating Client Secret, unexpected error: "+err.Error(),
-		)
-		return
-	}
-
-	lastFourChars := out.ClientSecret[len(out.ClientSecret)-4:]
-	// The API's secret metadata carries a stable id; resolve it from the app's
-	// secret list (matched by the last four characters, which is also how the
-	// delete endpoint addresses secrets). Fall back to a synthetic composite if
-	// the metadata omits it.
-	secretID := fmt.Sprintf("%s/%s", plan.OAuthAppID.ValueString(), lastFourChars)
-	for _, secret := range app.ClientSecrets {
-		if secret.LastFourChars == lastFourChars && secret.ID != "" {
-			secretID = secret.ID
+	teamID := r.client.TeamID(plan.TeamID.ValueString())
+	if teamID == "" {
+		// The app always belongs to a team; read it back so team_id resolves
+		// even when neither the resource nor the provider sets one.
+		app, err := r.client.GetOAuthApp(ctx, plan.OAuthAppID.ValueString(), "")
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error creating OAuth App Client Secret",
+				"Could not read OAuth App after creating Client Secret, unexpected error: "+err.Error(),
+			)
+			return
 		}
+		teamID = app.TeamID
 	}
 
 	result := OAuthAppClientSecret{
-		ID:            types.StringValue(secretID),
+		ID:            types.StringValue(out.ID),
 		OAuthAppID:    plan.OAuthAppID,
-		TeamID:        types.StringValue(app.TeamID),
+		TeamID:        types.StringValue(teamID),
 		ClientSecret:  types.StringValue(out.ClientSecret),
-		LastFourChars: types.StringValue(lastFourChars),
+		LastFourChars: types.StringValue(out.LastFourChars),
 	}
 	tflog.Info(ctx, "created oauth app client secret", map[string]any{
 		"team_id":         result.TeamID.ValueString(),
@@ -192,14 +185,7 @@ func (r *oauthAppClientSecretResource) Read(ctx context.Context, req resource.Re
 		return
 	}
 
-	exists := false
-	for _, secret := range app.ClientSecrets {
-		if secret.LastFourChars == state.LastFourChars.ValueString() {
-			exists = true
-			break
-		}
-	}
-	if !exists {
+	if _, ok := findOAuthAppClientSecret(app, state); !ok {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -233,10 +219,35 @@ func (r *oauthAppClientSecretResource) Delete(ctx context.Context, req resource.
 		return
 	}
 
+	secretID := state.ID.ValueString()
+	if !isOAuthAppClientSecretID(secretID) {
+		app, err := r.client.GetOAuthApp(ctx, state.OAuthAppID.ValueString(), state.TeamID.ValueString())
+		if client.OAuthAppNotFound(err) {
+			return
+		}
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error deleting OAuth App Client Secret",
+				fmt.Sprintf(
+					"Could not get OAuth App %s %s, unexpected error: %s",
+					state.TeamID.ValueString(),
+					state.OAuthAppID.ValueString(),
+					err,
+				),
+			)
+			return
+		}
+		secret, ok := findOAuthAppClientSecret(app, state)
+		if !ok || !isOAuthAppClientSecretID(secret.ID) {
+			return
+		}
+		secretID = secret.ID
+	}
+
 	err := r.client.DeleteOAuthAppSecret(
 		ctx,
 		state.OAuthAppID.ValueString(),
-		state.LastFourChars.ValueString(),
+		secretID,
 		state.TeamID.ValueString(),
 	)
 	if client.OAuthAppNotFound(err) {
@@ -260,4 +271,25 @@ func (r *oauthAppClientSecretResource) Delete(ctx context.Context, req resource.
 		"client_id":       state.OAuthAppID.ValueString(),
 		"last_four_chars": state.LastFourChars.ValueString(),
 	})
+}
+
+// isOAuthAppClientSecretID reports whether id is an id the API issued, rather
+// than the "<oauth_app_id>/<last_four_chars>" fallback older provider versions
+// stored when the API omitted secret ids.
+func isOAuthAppClientSecretID(id string) bool {
+	return id != "" && !strings.Contains(id, "/")
+}
+
+func findOAuthAppClientSecret(app client.OAuthApp, state OAuthAppClientSecret) (client.OAuthAppClientSecretMetadata, bool) {
+	for _, secret := range app.ClientSecrets {
+		if isOAuthAppClientSecretID(state.ID.ValueString()) && secret.ID == state.ID.ValueString() {
+			return secret, true
+		}
+	}
+	for _, secret := range app.ClientSecrets {
+		if secret.LastFourChars == state.LastFourChars.ValueString() {
+			return secret, true
+		}
+	}
+	return client.OAuthAppClientSecretMetadata{}, false
 }

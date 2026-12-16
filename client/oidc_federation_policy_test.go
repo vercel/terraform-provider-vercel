@@ -3,10 +3,13 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+const v1OIDCPoliciesPath = "/v1/oidc-policies"
 
 const oidcFederationPolicyResponse = `{
 	"policyId":"pol_123",
@@ -18,15 +21,17 @@ const oidcFederationPolicyResponse = `{
 	"claims":[{"name":"repository","values":[{"value":"vercel/functions","wildcards":false}]}],
 	"permissions":["*"],
 	"commands":null,
-	"resources":{"projectIds":["prj_123"]}
+	"resources":{"projectIds":["prj_123"]},
+	"createdAt":1767225600000,
+	"updatedAt":1767225600000
 }`
 
 func TestCreateOIDCFederationPolicy(t *testing.T) {
 	name := "GitHub Actions"
 	var got CreateOIDCFederationPolicyRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != oidcFederationPoliciesPath {
-			t.Fatalf("request = %s %s, want POST %s", r.Method, r.URL.Path, oidcFederationPoliciesPath)
+		if r.Method != http.MethodPost || r.URL.Path != v1OIDCPoliciesPath {
+			t.Fatalf("request = %s %s, want POST %s", r.Method, r.URL.Path, v1OIDCPoliciesPath)
 		}
 		if teamID := r.URL.Query().Get("teamId"); teamID != "team_123" {
 			t.Fatalf("teamId = %q, want team_123", teamID)
@@ -35,6 +40,7 @@ func TestCreateOIDCFederationPolicy(t *testing.T) {
 			t.Fatalf("Decode() error = %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(oidcFederationPolicyResponse))
 	}))
 	t.Cleanup(server.Close)
@@ -66,18 +72,15 @@ func TestCreateOIDCFederationPolicy(t *testing.T) {
 	assertOIDCFederationPolicyResponse(t, policy)
 }
 
-func TestGetOIDCFederationPolicyListsAndFindsPolicy(t *testing.T) {
+func TestGetOIDCFederationPolicyReadsByID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != oidcFederationPoliciesPath {
-			t.Fatalf("request = %s %s, want GET %s", r.Method, r.URL.Path, oidcFederationPoliciesPath)
+		if want := v1OIDCPoliciesPath + "/pol_123"; r.Method != http.MethodGet || r.URL.Path != want {
+			t.Fatalf("request = %s %s, want GET %s", r.Method, r.URL.Path, want)
 		}
 		if teamID := r.URL.Query().Get("teamId"); teamID != "team_123" {
 			t.Fatalf("teamId = %q, want team_123", teamID)
 		}
-		if policyID := r.URL.Query().Get("policyId"); policyID != "" {
-			t.Fatalf("policyId = %q, want empty for list endpoint", policyID)
-		}
-		_, _ = w.Write([]byte(`{"policies":[{"policyId":"pol_other"},` + oidcFederationPolicyResponse + `]}`))
+		_, _ = w.Write([]byte(oidcFederationPolicyResponse))
 	}))
 	t.Cleanup(server.Close)
 
@@ -88,9 +91,40 @@ func TestGetOIDCFederationPolicyListsAndFindsPolicy(t *testing.T) {
 	assertOIDCFederationPolicyResponse(t, policy)
 }
 
+func TestGetOIDCFederationPolicyBeyondFirstListPage(t *testing.T) {
+	policies := make([]map[string]any, 25)
+	for i := range policies {
+		policies[i] = map[string]any{"policyId": fmt.Sprintf("pol_%d", i+1), "teamId": "team_123", "clientId": "cli_123", "issuerUrl": "https://token.actions.githubusercontent.com"}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case v1OIDCPoliciesPath:
+			_ = json.NewEncoder(w).Encode(map[string]any{"policies": policies[:20], "pagination": map[string]any{"nextPageCursor": "cursor_20"}})
+		case v1OIDCPoliciesPath + "/pol_25":
+			_ = json.NewEncoder(w).Encode(policies[24])
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.Error(w, `{"error":{"code":"not_found","message":"Policy not found."}}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	policy, err := New("TOKEN").WithBaseURL(server.URL).GetOIDCFederationPolicy(context.Background(), "pol_25", "team_123")
+	if err != nil {
+		t.Fatalf("GetOIDCFederationPolicy() error = %v", err)
+	}
+	if policy.PolicyID != "pol_25" {
+		t.Fatalf("policy = %#v, want pol_25", policy)
+	}
+}
+
 func TestGetOIDCFederationPolicyReturnsNotFound(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"policies":[]}`))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if want := v1OIDCPoliciesPath + "/pol_missing"; r.URL.Path != want {
+			t.Fatalf("path = %s, want %s", r.URL.Path, want)
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Policy not found."}}`))
 	}))
 	t.Cleanup(server.Close)
 
@@ -105,7 +139,7 @@ func TestUpdateOIDCFederationPolicy(t *testing.T) {
 	permissions := []string{"project:read"}
 	var got map[string]json.RawMessage
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if want := oidcFederationPoliciesPath + "/pol_123"; r.Method != http.MethodPatch || r.URL.Path != want {
+		if want := v1OIDCPoliciesPath + "/pol_123"; r.Method != http.MethodPatch || r.URL.Path != want {
 			t.Fatalf("request = %s %s, want PATCH %s", r.Method, r.URL.Path, want)
 		}
 		if teamID := r.URL.Query().Get("teamId"); teamID != "team_123" {
@@ -140,13 +174,13 @@ func TestUpdateOIDCFederationPolicy(t *testing.T) {
 
 func TestDeleteOIDCFederationPolicy(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if want := oidcFederationPoliciesPath + "/pol_123"; r.Method != http.MethodDelete || r.URL.Path != want {
+		if want := v1OIDCPoliciesPath + "/pol_123"; r.Method != http.MethodDelete || r.URL.Path != want {
 			t.Fatalf("request = %s %s, want DELETE %s", r.Method, r.URL.Path, want)
 		}
 		if teamID := r.URL.Query().Get("teamId"); teamID != "team_123" {
 			t.Fatalf("teamId = %q, want team_123", teamID)
 		}
-		_, _ = w.Write([]byte(`{"policyId":"pol_123"}`))
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
 

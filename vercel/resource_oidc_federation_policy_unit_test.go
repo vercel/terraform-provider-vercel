@@ -31,7 +31,7 @@ func (p *oidcFederationPolicyMockProvider) Configure(_ context.Context, _ provid
 	resp.ResourceData = p.client
 }
 
-func oidcFederationPolicyAPI(t *testing.T) (*httptest.Server, func() (created, updated, deleted map[string]any)) {
+func oidcFederationPolicyAPI(t *testing.T) (*httptest.Server, func() (created, updated, deleted map[string]any), func()) {
 	var mu sync.Mutex
 	var policy, created, updated map[string]any
 	deleted := map[string]any{}
@@ -43,7 +43,7 @@ func oidcFederationPolicyAPI(t *testing.T) (*httptest.Server, func() (created, u
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "POST /v1/oauth-apps/oidc-federation/policies":
+		case "POST /v1/oidc-policies":
 			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
 				t.Error(err)
 			}
@@ -51,14 +51,16 @@ func oidcFederationPolicyAPI(t *testing.T) (*httptest.Server, func() (created, u
 			for key, value := range created {
 				policy[key] = value
 			}
+			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(policy)
-		case "GET /v1/oauth-apps/oidc-federation/policies":
-			policies := []map[string]any{}
-			if policy != nil {
-				policies = append(policies, policy)
+		case "GET /v1/oidc-policies/pol_1":
+			if policy == nil {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":{"code":"not_found","message":"Policy not found."}}`)
+				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"policies": policies})
-		case "PATCH /v1/oauth-apps/oidc-federation/policies/pol_1":
+			_ = json.NewEncoder(w).Encode(policy)
+		case "PATCH /v1/oidc-policies/pol_1":
 			if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
 				t.Error(err)
 			}
@@ -66,20 +68,29 @@ func oidcFederationPolicyAPI(t *testing.T) (*httptest.Server, func() (created, u
 				policy[key] = value
 			}
 			_ = json.NewEncoder(w).Encode(policy)
-		case "DELETE /v1/oauth-apps/oidc-federation/policies/pol_1":
+		case "DELETE /v1/oidc-policies/pol_1":
+			if policy == nil {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":{"code":"not_found","message":"Policy not found."}}`)
+				return
+			}
 			deleted = policy
 			policy = nil
-			fmt.Fprint(w, `{}`)
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			http.Error(w, "unexpected request", 400)
 		}
 	}))
 	return server, func() (map[string]any, map[string]any, map[string]any) {
-		mu.Lock()
-		defer mu.Unlock()
-		return created, updated, deleted
-	}
+			mu.Lock()
+			defer mu.Unlock()
+			return created, updated, deleted
+		}, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			policy = nil
+		}
 }
 
 func oidcFederationPolicyFactories(server *httptest.Server) map[string]func() (tfprotov6.ProviderServer, error) {
@@ -123,7 +134,7 @@ resource "vercel_oidc_federation_policy" "test" {
 
 func TestOIDCFederationPolicyVCRLifecycle(t *testing.T) {
 	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vercel")
-	server, requests := oidcFederationPolicyAPI(t)
+	server, requests, _ := oidcFederationPolicyAPI(t)
 	defer server.Close()
 	const resourceName = "vercel_oidc_federation_policy.test"
 	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: oidcFederationPolicyFactories(server), Steps: []tfresource.TestStep{
@@ -164,6 +175,22 @@ func TestOIDCFederationPolicyVCRLifecycle(t *testing.T) {
 	}
 }
 
+func TestOIDCFederationPolicyRemovedOutsideTerraform(t *testing.T) {
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vercel")
+	server, _, drop := oidcFederationPolicyAPI(t)
+	defer server.Close()
+	config := oidcFederationPolicyConfig("vcr", "Push images", `permissions = ["read-write:vcr"]`)
+	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: oidcFederationPolicyFactories(server), Steps: []tfresource.TestStep{
+		{Config: config},
+		{
+			PreConfig:          drop,
+			Config:             config,
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		},
+	}})
+}
+
 func TestOIDCFederationPolicyVCRValidation(t *testing.T) {
 	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vercel")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +219,7 @@ func TestOIDCFederationPolicyVCRValidation(t *testing.T) {
 
 func TestOIDCFederationPolicyOtherClientsKeepTheirRules(t *testing.T) {
 	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vercel")
-	server, _ := oidcFederationPolicyAPI(t)
+	server, _, _ := oidcFederationPolicyAPI(t)
 	defer server.Close()
 	for _, tc := range []struct{ clientName, access string }{
 		{"turborepo", `permissions = ["*"]`},
