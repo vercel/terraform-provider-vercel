@@ -46,7 +46,7 @@ output "nameservers_for_registrar" {
 ### Optional
 
 - `team_id` (String) The ID of the team the domain should exist under. Required when configuring a team resource if a default team has not been set in the provider.
-- `zone` (Boolean) Whether to enable a Vercel DNS zone. Omit to use the API default on creation and preserve the existing setting on import. Enabling the zone does not change nameservers at your registrar.
+- `zone` (Boolean) Whether to enable a Vercel DNS zone. Omit to use the API default on creation and preserve the existing setting on import. When enabled, Terraform waits for Vercel to assign nameservers. You must still configure them at your registrar.
 
 ### Read-Only
 

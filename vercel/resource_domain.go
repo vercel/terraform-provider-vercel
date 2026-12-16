@@ -3,10 +3,9 @@ package vercel
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
+	"time"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -75,7 +74,7 @@ func (r *domainResource) Schema(_ context.Context, req resource.SchemaRequest, r
 			"zone": schema.BoolAttribute{
 				Optional:      true,
 				Computed:      true,
-				Description:   "Whether to enable a Vercel DNS zone. Omit to use the API default on creation and preserve the existing setting on import. Enabling the zone does not change nameservers at your registrar.",
+				Description:   "Whether to enable a Vercel DNS zone. Omit to use the API default on creation and preserve the existing setting on import. When enabled, Terraform waits for Vercel to assign nameservers. You must still configure them at your registrar.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"id": schema.StringAttribute{
@@ -114,10 +113,25 @@ func (r *domainResource) Schema(_ context.Context, req resource.SchemaRequest, r
 	}
 }
 
-var domainNamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-var domainNameValidators = []validator.String{
-	stringvalidator.LengthAtMost(253),
-	stringvalidator.RegexMatches(domainNamePattern, "Use a lowercase domain name such as example.com without a trailing dot."),
+var domainNameValidators = []validator.String{apexDomainValidator{}}
+
+type apexDomainValidator struct{}
+
+func (apexDomainValidator) Description(context.Context) string {
+	return "Use a lowercase apex domain, such as example.com or example.co.uk, without a trailing dot."
+}
+
+func (v apexDomainValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v apexDomainValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if !client.IsApexDomain(req.ConfigValue.ValueString()) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid apex domain", v.Description(ctx))
+	}
 }
 
 type domainModel struct {
@@ -160,6 +174,46 @@ func setDomainState(ctx context.Context, state *tfsdk.State, out client.Domain) 
 	})
 }
 
+// Vercel assigns nameservers asynchronously. Keep the domain in state even
+// if the wait fails so a successful add does not leave an untracked domain.
+func (r *domainResource) setDomainStateAfterWrite(ctx context.Context, state *tfsdk.State, out client.Domain, enableZone bool) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if enableZone {
+		var err error
+		out, err = r.waitForDomainNameservers(ctx, out)
+		if err != nil {
+			diags.AddError("Error waiting for Vercel nameservers", fmt.Sprintf("%s: %s", out.Name, err))
+		}
+	}
+	diags.Append(setDomainState(ctx, state, out)...)
+	return diags
+}
+
+func (r *domainResource) waitForDomainNameservers(ctx context.Context, out client.Domain) (client.Domain, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for !out.Zone || len(out.IntendedNameservers) == 0 {
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-ticker.C:
+		}
+
+		next, err := r.client.GetDomain(ctx, out.Name, out.TeamID)
+		if client.DomainNotFound(err, out.Name) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		out = next
+	}
+	return out, nil
+}
+
 func (r *domainResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan domainModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -176,7 +230,7 @@ func (r *domainResource) Create(ctx context.Context, req resource.CreateRequest,
 		resp.Diagnostics.AddError("Error adding domain", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
+	resp.Diagnostics.Append(r.setDomainStateAfterWrite(ctx, &resp.State, out, plan.Zone.ValueBool())...)
 }
 
 func (r *domainResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -187,7 +241,7 @@ func (r *domainResource) Read(ctx context.Context, req resource.ReadRequest, res
 	}
 
 	out, err := r.client.GetDomain(ctx, state.Name.ValueString(), state.TeamID.ValueString())
-	if client.NotFound(err) {
+	if client.DomainNotFound(err, state.Name.ValueString()) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -210,7 +264,7 @@ func (r *domainResource) Update(ctx context.Context, req resource.UpdateRequest,
 		resp.Diagnostics.AddError("Error updating domain zone", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
+	resp.Diagnostics.Append(r.setDomainStateAfterWrite(ctx, &resp.State, out, plan.Zone.ValueBool())...)
 }
 
 func (r *domainResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -227,8 +281,8 @@ func (r *domainResource) Delete(ctx context.Context, req resource.DeleteRequest,
 
 func (r *domainResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	teamID, name, ok := splitInto1Or2(req.ID)
-	if !ok || strings.HasPrefix(req.ID, "/") || len(name) > 253 || !domainNamePattern.MatchString(name) {
-		resp.Diagnostics.AddError("Error importing domain", fmt.Sprintf("Expected domain_name or team_id/domain_name, got %q.", req.ID))
+	if !ok || strings.HasPrefix(req.ID, "/") || !client.IsApexDomain(name) {
+		resp.Diagnostics.AddError("Error importing domain", fmt.Sprintf("Expected an apex domain in the form example.com or team_id/example.com, got %q.", req.ID))
 		return
 	}
 

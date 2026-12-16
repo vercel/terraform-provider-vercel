@@ -42,6 +42,7 @@ func TestAcc_Domain(t *testing.T) {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("vercel_domain.test", "zone", "true"),
+					resource.TestCheckResourceAttrSet("vercel_domain.test", "intended_nameservers.0"),
 				),
 			},
 			// Omitting zone after enabling it must not disable an existing zone.
@@ -106,7 +107,7 @@ func testAccDomainDestroy(testClient *client.Client, teamID, domain string) reso
 		if err == nil {
 			return fmt.Errorf("expected not_found error, but got no error")
 		}
-		if !client.NotFound(err) {
+		if !client.DomainNotFound(err, domain) {
 			return fmt.Errorf("Unexpected error checking for deleted domain: %s", err)
 		}
 		return nil

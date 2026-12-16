@@ -23,6 +23,10 @@ func TestDomainAvoidsUnintendedWrites(t *testing.T) {
 			status: 403, body: `{"error":{"code":"forbidden"}}`, wantError: "forbidden",
 		},
 		{
+			name: "ambiguous lookup", path: "/v5/domains/example.com",
+			status: 404, body: `{"error":{"code":"not_found"}}`, wantError: "checking for existing domain",
+		},
+		{
 			name: "attached project", path: "/v1/domains/example.com/project-domains", remove: true,
 			status: 200, body: `{"projectDomains":[{"name":"www.example.com"}]}`, wantError: "www.example.com",
 		},
@@ -52,6 +56,41 @@ func TestDomainAvoidsUnintendedWrites(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("got %v, want error containing %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestDeleteDomainRejectsDelegatedSubdomain(t *testing.T) {
+	c := New("test")
+	c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected request for delegated subdomain: %s %s", r.Method, r.URL)
+		return nil, nil
+	})
+	if err := c.DeleteDomain(t.Context(), "blog.example.co.uk", "team_test"); err == nil {
+		t.Fatal("expected deletion of delegated subdomain to fail")
+	}
+}
+
+func TestDeleteDomainNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		missing    bool
+	}{
+		{"domain gone", `{"error":{"code":"not_found","name":"example.com"}}`, true},
+		{"different domain", `{"error":{"code":"not_found","name":"other.com"}}`, false},
+		{"empty response", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New("test")
+			c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"projectDomains":[]}`))}, nil
+				}
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			if err := c.DeleteDomain(t.Context(), "example.com", "team_test"); (err == nil) != tc.missing {
+				t.Fatalf("DeleteDomain() = %v, missing = %t", err, tc.missing)
 			}
 		})
 	}
