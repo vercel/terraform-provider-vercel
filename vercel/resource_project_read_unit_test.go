@@ -86,6 +86,21 @@ func TestConvertResponseToProjectHandlesMissingResourceConfigAndBranchSensitiveE
 	}
 }
 
+func TestConvertResponseToProjectReadsTwoDaySkewProtection(t *testing.T) {
+	result, err := convertResponseToProject(context.Background(), client.ProjectResponse{
+		ID:                   "prj_123",
+		Name:                 "example",
+		TeamID:               "team_123",
+		SkewProtectionMaxAge: 172800,
+	}, projectForReadTests(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.SkewProtection; !got.Equal(types.StringValue("2 days")) {
+		t.Fatalf("skew_protection = %s, want %q", got, "2 days")
+	}
+}
+
 func TestConvertResponseToProjectProtectedSourcemaps(t *testing.T) {
 	ctx := context.Background()
 	result, err := convertResponseToProject(ctx, client.ProjectResponse{

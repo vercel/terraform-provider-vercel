@@ -33,6 +33,7 @@ func TestProjectSparseUpdate(t *testing.T) {
 		{name: "enable Fluid leaves unconfigured failover alone", enablingFluid: true, changes: map[string]attr.Value{"resource_config.fluid": types.BoolValue(true)}, want: `{"resourceConfig":{"fluid":true}}`},
 		{name: "explicitly disable inherited function failover", changes: map[string]attr.Value{"function_failover": types.BoolValue(false)}, want: `{"serverlessFunctionZeroConfigFailover":false}`},
 		{name: "false is a write", changes: map[string]attr.Value{"git_lfs": types.BoolValue(false)}, want: `{"gitLFS":false}`},
+		{name: "set two-day skew protection", changes: map[string]attr.Value{"skew_protection": types.StringValue("2 days")}, want: `{"skewProtectionMaxAge":172800}`},
 		{name: "disable skew protection", changes: map[string]attr.Value{"skew_protection": types.StringNull()}, want: `{"skewProtectionMaxAge":0}`},
 		{name: "resource config child only", changes: map[string]attr.Value{"resource_config.fluid": types.BoolValue(false)}, want: `{"resourceConfig":{"fluid":false}}`},
 		{name: "function timeout only", changes: map[string]attr.Value{"resource_config.function_default_timeout": types.Int64Value(120)}, want: `{"resourceConfig":{"functionDefaultTimeout":120}}`},
