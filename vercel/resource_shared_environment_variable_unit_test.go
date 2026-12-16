@@ -2,6 +2,8 @@ package vercel
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -116,6 +118,68 @@ func TestSharedEnvironmentVariableUpdateRequestIncludesChangedWriteOnlyValue(t *
 	}
 	if request.Value == nil || *request.Value != "new-secret" {
 		t.Fatalf("Value = %v, want new-secret", request.Value)
+	}
+}
+
+func TestSharedEnvironmentVariableUpdateRequestApplyToAllCustomEnvironments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		value    types.Bool
+		wantJSON string
+	}{
+		{
+			name:     "false is sent",
+			value:    types.BoolValue(false),
+			wantJSON: `"applyToAllCustomEnvironments":false`,
+		},
+		{
+			name:     "true is sent",
+			value:    types.BoolValue(true),
+			wantJSON: `"applyToAllCustomEnvironments":true`,
+		},
+		{
+			name:  "unknown is omitted",
+			value: types.BoolUnknown(),
+		},
+		{
+			name:  "null is omitted",
+			value: types.BoolNull(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := SharedEnvironmentVariable{
+				Target:                       stringSet("production"),
+				Value:                        types.StringNull(),
+				Sensitive:                    types.BoolValue(true),
+				ApplyToAllCustomEnvironments: tt.value,
+			}
+
+			request, ok := env.toUpdateSharedEnvironmentVariableRequest(context.Background(), nil, types.StringNull())
+			if !ok {
+				t.Fatal("toUpdateSharedEnvironmentVariableRequest() returned !ok")
+			}
+
+			body, err := json.Marshal(request)
+			if err != nil {
+				t.Fatalf("json.Marshal() returned error: %v", err)
+			}
+
+			if tt.wantJSON == "" {
+				if strings.Contains(string(body), "applyToAllCustomEnvironments") {
+					t.Fatalf("request body = %s, want applyToAllCustomEnvironments omitted", body)
+				}
+				return
+			}
+			if !strings.Contains(string(body), tt.wantJSON) {
+				t.Fatalf("request body = %s, want it to contain %s", body, tt.wantJSON)
+			}
+		})
 	}
 }
 
