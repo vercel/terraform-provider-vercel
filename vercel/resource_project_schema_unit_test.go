@@ -45,6 +45,24 @@ func TestProjectBuildMachineTypeAcceptsBasic(t *testing.T) {
 	}
 }
 
+func TestProjectSkewProtectionAcceptsTwoDays(t *testing.T) {
+	ctx := context.Background()
+	resp := &resource.SchemaResponse{}
+	newProjectResource().Schema(ctx, resource.SchemaRequest{}, resp)
+
+	attribute := resp.Schema.Attributes["skew_protection"].(resourceschema.StringAttribute)
+	for _, v := range attribute.Validators {
+		validationResp := &validator.StringResponse{}
+		v.ValidateString(ctx, validator.StringRequest{
+			Path:        path.Root("skew_protection"),
+			ConfigValue: types.StringValue("2 days"),
+		}, validationResp)
+		if validationResp.Diagnostics.HasError() {
+			t.Fatalf("2 days is not valid: %s", validationResp.Diagnostics)
+		}
+	}
+}
+
 func TestProjectNameValidation(t *testing.T) {
 	res := newProjectResource()
 	resp := &resource.SchemaResponse{}
