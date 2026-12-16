@@ -3,25 +3,36 @@
 page_title: "vercel_domain Resource - terraform-provider-vercel"
 subcategory: ""
 description: |-
-  Provides a Domain resource.
-  This adds an existing apex domain to a Vercel account or team. This is distinct from a vercel_project_domain,
-  which associates a domain name with a specific project.
+  Adds an apex domain you already own to a Vercel account or team. This does not buy, renew, transfer or cancel a registration. To route traffic to a project, use vercel_project_domain.
+  If the domain is already on the team, import it or use the vercel_domain data source.
+  ~> Deleting or replacing this resource removes the domain from the account and can disrupt DNS and aliases. Remove project domains first and move DNS away from Vercel before disabling a live zone. Vercel blocks removal of unexpired domains purchased through Vercel.
 ---
 
 # vercel_domain (Resource)
 
-Provides a Domain resource.
+Adds an apex domain you already own to a Vercel account or team. This does not buy, renew, transfer or cancel a registration. To route traffic to a project, use `vercel_project_domain`.
 
-This adds an existing apex domain to a Vercel account or team. This is distinct from a `vercel_project_domain`,
-which associates a domain name with a specific project.
+If the domain is already on the team, import it or use the `vercel_domain` data source.
+
+~> Deleting or replacing this resource removes the domain from the account and can disrupt DNS and aliases. Remove project domains first and move DNS away from Vercel before disabling a live zone. Vercel blocks removal of unexpired domains purchased through Vercel.
 
 ## Example Usage
 
 ```terraform
+# Connect a domain registered elsewhere. Keep DNS at the current provider.
 resource "vercel_domain" "example" {
   name = "example.com"
-  # Create a DNS zone on Vercel and use Vercel's nameservers.
+}
+
+# To host DNS on Vercel, enable the zone and recreate your records before
+# switching nameservers at the registrar.
+resource "vercel_domain" "hosted" {
+  name = "example.org"
   zone = true
+}
+
+output "nameservers_for_registrar" {
+  value = vercel_domain.hosted.intended_nameservers
 }
 ```
 
@@ -30,23 +41,22 @@ resource "vercel_domain" "example" {
 
 ### Required
 
-- `name` (String) The name of the domain to add.
+- `name` (String) The lowercase apex domain name, such as `example.com`. Use Punycode for internationalized names.
 
 ### Optional
 
 - `team_id` (String) The ID of the team the domain should exist under. Required when configuring a team resource if a default team has not been set in the provider.
-- `zone` (Boolean) Whether a DNS zone should be created for the domain on Vercel. Set to `true` if using Vercel nameservers.
+- `zone` (Boolean) Whether to enable a Vercel DNS zone. Omit to use the API default on creation and preserve the existing setting on import. Enabling the zone does not change nameservers at your registrar.
 
 ### Read-Only
 
 - `bought_at` (Number) Timestamp in milliseconds when the domain was purchased, if it was purchased through Vercel.
-- `created_at` (Number) Timestamp in milliseconds when the domain was created in the registry.
+- `created_at` (Number) Unix timestamp in milliseconds when the domain was added to Vercel.
 - `custom_nameservers` (List of String) A list of custom nameservers for the domain to point to. Only applies to domains purchased with Vercel.
 - `expires_at` (Number) Timestamp in milliseconds at which the domain is set to expire. Null if not bought with Vercel.
 - `id` (String) The unique identifier of the domain.
 - `intended_nameservers` (List of String) A list of the intended nameservers for the domain to point to Vercel DNS.
 - `nameservers` (List of String) A list of the current nameservers of the domain.
-- `verified` (Boolean) Whether the domain has its ownership verified.
 
 ## Import
 

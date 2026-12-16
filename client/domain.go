@@ -3,8 +3,8 @@ package client
 import (
 	"context"
 	"fmt"
-
-	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"net/http"
+	"net/url"
 )
 
 // Domain is the information Vercel exposes about an apex domain that has been added to an
@@ -14,7 +14,6 @@ type Domain struct {
 	ID                  string   `json:"id"`
 	Name                string   `json:"name"`
 	TeamID              string   `json:"-"`
-	Verified            bool     `json:"verified"`
 	Nameservers         []string `json:"nameservers"`
 	IntendedNameservers []string `json:"intendedNameservers"`
 	CustomNameservers   []string `json:"customNameservers"`
@@ -29,108 +28,100 @@ type domainResponse struct {
 	Domain Domain `json:"domain"`
 }
 
-// CreateDomainRequest defines the information necessary to add an existing apex domain to Vercel.
-type CreateDomainRequest struct {
-	Name   string `json:"name"`
-	Method string `json:"method"`
-	Zone   *bool  `json:"zone,omitempty"`
-	TeamID string `json:"-"`
+func (c *Client) domainURL(path, teamID string) string {
+	u := c.baseURL + path
+	if teamID = c.TeamID(teamID); teamID != "" {
+		u += "?teamId=" + url.QueryEscape(teamID)
+	}
+	return u
 }
 
-// CreateDomain adds an existing apex domain to a Vercel account or team.
-func (c *Client) CreateDomain(ctx context.Context, request CreateDomainRequest) (d Domain, err error) {
-	url := fmt.Sprintf("%s/v7/domains", c.baseURL)
-	if c.TeamID(request.TeamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(request.TeamID))
+// CreateDomain connects an existing apex domain without registering or transferring it.
+func (c *Client) CreateDomain(ctx context.Context, name, teamID string, zone *bool) (Domain, error) {
+	// The add endpoint can change an existing domain's DNS zone. Require an
+	// explicit import before Terraform takes over a domain already on this team.
+	_, err := c.GetDomain(ctx, name, teamID)
+	if err == nil {
+		return Domain{}, fmt.Errorf("domain %q already exists on this account; import it before managing it with Terraform", name)
+	}
+	if !NotFound(err) {
+		return Domain{}, fmt.Errorf("checking for existing domain %q: %w", name, err)
 	}
 
-	request.Method = "add"
-	payload := string(mustMarshal(request))
-	tflog.Info(ctx, "creating domain", map[string]any{
-		"url":     url,
-		"payload": payload,
-	})
-	var response domainResponse
-	err = c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "POST",
-		url:    url,
-		body:   payload,
-	}, &response)
-	response.Domain.TeamID = c.TeamID(request.TeamID)
-	return response.Domain, err
-}
-
-// GetDomain retrieves information about an existing apex domain from Vercel.
-func (c *Client) GetDomain(ctx context.Context, name, teamID string) (d Domain, err error) {
-	url := fmt.Sprintf("%s/v5/domains/%s", c.baseURL, name)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
+	body := map[string]any{"method": "add", "name": name}
+	if zone != nil {
+		body["zone"] = *zone
 	}
-
-	tflog.Info(ctx, "getting domain", map[string]any{
-		"url": url,
-	})
 	var response domainResponse
 	err = c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "GET",
-		url:    url,
+		ctx: ctx, method: http.MethodPost, url: c.domainURL("/v7/domains", teamID),
+		body: string(mustMarshal(body)),
 	}, &response)
 	response.Domain.TeamID = c.TeamID(teamID)
 	return response.Domain, err
 }
 
-// UpdateDomainRequest defines the information necessary to update an existing apex domain.
-// Only the DNS zone is updatable in place; all other changes require replacement.
-type UpdateDomainRequest struct {
-	Name   string `json:"-"`
-	Op     string `json:"op"`
-	Zone   *bool  `json:"zone,omitempty"`
-	TeamID string `json:"-"`
+// GetDomain looks up an account or team domain by name.
+func (c *Client) GetDomain(ctx context.Context, name, teamID string) (Domain, error) {
+	var response domainResponse
+	err := c.doRequest(clientRequest{
+		ctx: ctx, method: http.MethodGet, url: c.domainURL("/v5/domains/"+url.PathEscape(name), teamID),
+	}, &response)
+	if err != nil {
+		return Domain{}, err
+	}
+	// A subdomain lookup can return a parent owned by the same team.
+	if response.Domain.Name != name {
+		return Domain{}, fmt.Errorf("requested domain %q but Vercel returned %q", name, response.Domain.Name)
+	}
+	response.Domain.TeamID = c.TeamID(teamID)
+	return response.Domain, nil
 }
 
-// UpdateDomain updates an existing apex domain within Vercel. The PATCH endpoint returns a
-// different shape than the read endpoint, so the domain is re-fetched after updating to
-// return a consistent Domain.
-func (c *Client) UpdateDomain(ctx context.Context, request UpdateDomainRequest) (d Domain, err error) {
-	url := fmt.Sprintf("%s/v3/domains/%s", c.baseURL, request.Name)
-	if c.TeamID(request.TeamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(request.TeamID))
-	}
-
-	request.Op = "update"
-	payload := string(mustMarshal(request))
-	tflog.Info(ctx, "updating domain", map[string]any{
-		"url":     url,
-		"payload": payload,
-	})
-	err = c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "PATCH",
-		url:    url,
-		body:   payload,
+// UpdateDomainZone changes only the Vercel DNS zone setting.
+func (c *Client) UpdateDomainZone(ctx context.Context, name, teamID string, zone bool) (Domain, error) {
+	err := c.doRequest(clientRequest{
+		ctx: ctx, method: http.MethodPatch, url: c.domainURL("/v3/domains/"+url.PathEscape(name), teamID),
+		body: string(mustMarshal(map[string]any{"op": "update", "zone": zone})),
 	}, nil)
 	if err != nil {
-		return d, err
+		return Domain{}, err
 	}
-
-	return c.GetDomain(ctx, request.Name, request.TeamID)
+	// PATCH returns settings only.
+	return c.GetDomain(ctx, name, teamID)
 }
 
-// DeleteDomain removes an apex domain from a Vercel account or team.
+// DeleteDomain removes a domain only after its project mappings have been detached.
 func (c *Client) DeleteDomain(ctx context.Context, name, teamID string) error {
-	url := fmt.Sprintf("%s/v6/domains/%s", c.baseURL, name)
-	if c.TeamID(teamID) != "" {
-		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
+	// DELETE cascades to project domains, including ones outside this state.
+	var result struct {
+		ProjectDomains []struct {
+			Name string `json:"name"`
+		} `json:"projectDomains"`
+	}
+	u := c.domainURL("/v1/domains/"+url.PathEscape(name)+"/project-domains", teamID)
+	err := c.doRequest(clientRequest{ctx: ctx, method: http.MethodGet, url: u}, &result)
+	if err != nil {
+		if NotFound(err) {
+			// A missing project-domains endpoint does not prove the domain is gone.
+			if _, readErr := c.GetDomain(ctx, name, teamID); NotFound(readErr) {
+				return nil
+			}
+		}
+		return fmt.Errorf("checking project domains for %q: %w", name, err)
+	}
+	if result.ProjectDomains == nil {
+		return fmt.Errorf("the API did not return project domains for %q", name)
+	}
+	if len(result.ProjectDomains) > 0 {
+		return fmt.Errorf("domain %q is in use by project domain %q; remove all project domains before deleting it", name, result.ProjectDomains[0].Name)
 	}
 
-	tflog.Info(ctx, "deleting domain", map[string]any{
-		"url": url,
-	})
-	return c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "DELETE",
-		url:    url,
+	err = c.doRequest(clientRequest{
+		ctx: ctx, method: http.MethodDelete, url: c.domainURL("/v6/domains/"+url.PathEscape(name), teamID),
 	}, nil)
+	if NotFound(err) {
+		return nil
+	}
+	return err
 }

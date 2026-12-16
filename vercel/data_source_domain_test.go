@@ -9,7 +9,7 @@ import (
 )
 
 func TestAcc_DomainDataSource(t *testing.T) {
-	domain := acctest.RandString(20) + ".terraform-ci"
+	domain := "tf-" + acctest.RandString(20) + ".test"
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -19,11 +19,11 @@ func TestAcc_DomainDataSource(t *testing.T) {
 				Config: cfg(testAccDomainDataSourceConfig(domain)),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("data.vercel_domain.test", "name", domain),
-					// The data source should mirror every field exposed by the resource.
+					// Compare the lookup with the domain Terraform just added.
 					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "id", "vercel_domain.test", "id"),
 					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "team_id", "vercel_domain.test", "team_id"),
 					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "zone", "vercel_domain.test", "zone"),
-					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "verified", "vercel_domain.test", "verified"),
+					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "created_at", "vercel_domain.test", "created_at"),
 					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "nameservers.#", "vercel_domain.test", "nameservers.#"),
 					resource.TestCheckResourceAttrPair("data.vercel_domain.test", "intended_nameservers.#", "vercel_domain.test", "intended_nameservers.#"),
 				),

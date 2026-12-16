@@ -9,11 +9,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
-	"github.com/vercel/terraform-provider-vercel/v4/client"
+
+	"github.com/vercel/terraform-provider-vercel/v5/client"
 )
 
 func TestAcc_Domain(t *testing.T) {
-	domain := acctest.RandString(20) + ".terraform-ci"
+	domain := "tf-" + acctest.RandString(20) + ".test"
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -28,7 +29,7 @@ func TestAcc_Domain(t *testing.T) {
 					resource.TestCheckResourceAttrSet("vercel_domain.test", "id"),
 					resource.TestCheckResourceAttrSet("vercel_domain.test", "team_id"),
 					resource.TestCheckResourceAttr("vercel_domain.test", "zone", "false"),
-					resource.TestCheckResourceAttrSet("vercel_domain.test", "verified"),
+					resource.TestCheckResourceAttrSet("vercel_domain.test", "created_at"),
 				),
 			},
 			// Updating zone is applied in place via PATCH and must not replace the domain.
@@ -42,6 +43,13 @@ func TestAcc_Domain(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("vercel_domain.test", "zone", "true"),
 				),
+			},
+			// Omitting zone after enabling it must not disable an existing zone.
+			{
+				Config: cfg(testAccDomainConfigMinimal(domain)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
 			},
 			// Import testing via team_id/domain.
 			{
@@ -57,7 +65,7 @@ func TestAcc_Domain(t *testing.T) {
 }
 
 func TestAcc_DomainMinimal(t *testing.T) {
-	domain := acctest.RandString(20) + ".terraform-ci"
+	domain := "tf-" + acctest.RandString(20) + ".test"
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -70,8 +78,8 @@ func TestAcc_DomainMinimal(t *testing.T) {
 					testAccDomainExists(testClient(t), testTeam(t), domain),
 					resource.TestCheckResourceAttr("vercel_domain.test", "name", domain),
 					resource.TestCheckResourceAttrSet("vercel_domain.test", "id"),
-					resource.TestCheckResourceAttrSet("vercel_domain.test", "zone"),
-					resource.TestCheckResourceAttrSet("vercel_domain.test", "verified"),
+					resource.TestCheckResourceAttr("vercel_domain.test", "zone", "false"),
+					resource.TestCheckResourceAttrSet("vercel_domain.test", "created_at"),
 				),
 			},
 			// Import testing via the bare domain name (provider team default applies).

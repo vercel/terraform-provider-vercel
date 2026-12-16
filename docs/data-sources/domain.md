@@ -3,21 +3,23 @@
 page_title: "vercel_domain Data Source - terraform-provider-vercel"
 subcategory: ""
 description: |-
-  Provides information about an existing Domain that has been added to a Vercel account or team.
-  This is distinct from a vercel_project_domain, which associates a domain name with a specific project.
+  Looks up an apex domain on a Vercel account or team without managing it. For project-specific DNS recommendations and configuration status, use vercel_domain_config.
 ---
 
 # vercel_domain (Data Source)
 
-Provides information about an existing Domain that has been added to a Vercel account or team.
-
-This is distinct from a `vercel_project_domain`, which associates a domain name with a specific project.
+Looks up an apex domain on a Vercel account or team without managing it. For project-specific DNS recommendations and configuration status, use `vercel_domain_config`.
 
 ## Example Usage
 
 ```terraform
+# Look up a domain already on the team, for example in a separate DNS stack.
 data "vercel_domain" "example" {
   name = "example.com"
+}
+
+output "current_nameservers" {
+  value = data.vercel_domain.example.nameservers
 }
 ```
 
@@ -26,7 +28,7 @@ data "vercel_domain" "example" {
 
 ### Required
 
-- `name` (String) The name of the domain.
+- `name` (String) The lowercase apex domain name, such as `example.com`. Use Punycode for internationalized names.
 
 ### Optional
 
@@ -35,11 +37,10 @@ data "vercel_domain" "example" {
 ### Read-Only
 
 - `bought_at` (Number) Timestamp in milliseconds when the domain was purchased, if it was purchased through Vercel.
-- `created_at` (Number) Timestamp in milliseconds when the domain was created in the registry.
+- `created_at` (Number) Unix timestamp in milliseconds when the domain was added to Vercel.
 - `custom_nameservers` (List of String) A list of custom nameservers for the domain to point to. Only applies to domains purchased with Vercel.
 - `expires_at` (Number) Timestamp in milliseconds at which the domain is set to expire. Null if not bought with Vercel.
 - `id` (String) The unique identifier of the domain.
 - `intended_nameservers` (List of String) A list of the intended nameservers for the domain to point to Vercel DNS.
 - `nameservers` (List of String) A list of the current nameservers of the domain.
-- `verified` (Boolean) Whether the domain has its ownership verified.
 - `zone` (Boolean) Whether a DNS zone has been created for the domain on Vercel.

@@ -3,19 +3,23 @@ package vercel
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/vercel/terraform-provider-vercel/v4/client"
+
+	"github.com/vercel/terraform-provider-vercel/v5/client"
 )
 
-// Ensure the implementation satisfies the expected interfaces.
 var (
 	_ resource.Resource                = &domainResource{}
 	_ resource.ResourceWithConfigure   = &domainResource{}
@@ -35,7 +39,6 @@ func (r *domainResource) Metadata(ctx context.Context, req resource.MetadataRequ
 }
 
 func (r *domainResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	// Prevent panic if the provider has not been configured.
 	if req.ProviderData == nil {
 		return
 	}
@@ -55,16 +58,13 @@ func (r *domainResource) Configure(ctx context.Context, req resource.ConfigureRe
 // Schema returns the schema information for a domain resource.
 func (r *domainResource) Schema(_ context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: `
-Provides a Domain resource.
-
-This adds an existing apex domain to a Vercel account or team. This is distinct from a ` + "`vercel_project_domain`" + `,
-which associates a domain name with a specific project.`,
+		Description: "Adds an apex domain you already own to a Vercel account or team. This does not buy, renew, transfer or cancel a registration. To route traffic to a project, use `vercel_project_domain`.\n\nIf the domain is already on the team, import it or use the `vercel_domain` data source.\n\n~> Deleting or replacing this resource removes the domain from the account and can disrupt DNS and aliases. Remove project domains first and move DNS away from Vercel before disabling a live zone. Vercel blocks removal of unexpired domains purchased through Vercel.",
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
-				Description:   "The name of the domain to add.",
+				Description:   "The lowercase apex domain name, such as `example.com`. Use Punycode for internationalized names.",
+				Validators:    domainNameValidators,
 				Required:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIfConfigured()},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"team_id": schema.StringAttribute{
 				Optional:      true,
@@ -75,17 +75,13 @@ which associates a domain name with a specific project.`,
 			"zone": schema.BoolAttribute{
 				Optional:      true,
 				Computed:      true,
-				Description:   "Whether a DNS zone should be created for the domain on Vercel. Set to `true` if using Vercel nameservers.",
+				Description:   "Whether to enable a Vercel DNS zone. Omit to use the API default on creation and preserve the existing setting on import. Enabling the zone does not change nameservers at your registrar.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"id": schema.StringAttribute{
 				Description:   "The unique identifier of the domain.",
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseNonNullStateForUnknown()},
-			},
-			"verified": schema.BoolAttribute{
-				Description: "Whether the domain has its ownership verified.",
-				Computed:    true,
 			},
 			"nameservers": schema.ListAttribute{
 				Description: "A list of the current nameservers of the domain.",
@@ -103,7 +99,7 @@ which associates a domain name with a specific project.`,
 				ElementType: types.StringType,
 			},
 			"created_at": schema.Int64Attribute{
-				Description: "Timestamp in milliseconds when the domain was created in the registry.",
+				Description: "Unix timestamp in milliseconds when the domain was added to Vercel.",
 				Computed:    true,
 			},
 			"expires_at": schema.Int64Attribute{
@@ -118,12 +114,17 @@ which associates a domain name with a specific project.`,
 	}
 }
 
-type Domain struct {
+var domainNamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var domainNameValidators = []validator.String{
+	stringvalidator.LengthAtMost(253),
+	stringvalidator.RegexMatches(domainNamePattern, "Use a lowercase domain name such as example.com without a trailing dot."),
+}
+
+type domainModel struct {
 	Name                types.String `tfsdk:"name"`
 	ID                  types.String `tfsdk:"id"`
 	TeamID              types.String `tfsdk:"team_id"`
 	Zone                types.Bool   `tfsdk:"zone"`
-	Verified            types.Bool   `tfsdk:"verified"`
 	Nameservers         types.List   `tfsdk:"nameservers"`
 	IntendedNameservers types.List   `tfsdk:"intended_nameservers"`
 	CustomNameservers   types.List   `tfsdk:"custom_nameservers"`
@@ -132,7 +133,7 @@ type Domain struct {
 	BoughtAt            types.Int64  `tfsdk:"bought_at"`
 }
 
-func responseToDomain(ctx context.Context, out client.Domain) (Domain, diag.Diagnostics) {
+func setDomainState(ctx context.Context, state *tfsdk.State, out client.Domain) diag.Diagnostics {
 	var diags diag.Diagnostics
 
 	nameservers, diag := types.ListValueFrom(ctx, types.StringType, out.Nameservers)
@@ -142,62 +143,45 @@ func responseToDomain(ctx context.Context, out client.Domain) (Domain, diag.Diag
 	customNameservers, diag := types.ListValueFrom(ctx, types.StringType, out.CustomNameservers)
 	diags.Append(diag...)
 
-	return Domain{
+	if diags.HasError() {
+		return diags
+	}
+	return state.Set(ctx, domainModel{
 		Name:                types.StringValue(out.Name),
 		ID:                  types.StringValue(out.ID),
 		TeamID:              toTeamID(out.TeamID),
 		Zone:                types.BoolValue(out.Zone),
-		Verified:            types.BoolValue(out.Verified),
 		Nameservers:         nameservers,
 		IntendedNameservers: intendedNameservers,
 		CustomNameservers:   customNameservers,
 		CreatedAt:           types.Int64PointerValue(out.CreatedAt),
 		ExpiresAt:           types.Int64PointerValue(out.ExpiresAt),
 		BoughtAt:            types.Int64PointerValue(out.BoughtAt),
-	}, diags
+	})
 }
 
-// Create adds an existing apex domain to Vercel.
 func (r *domainResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan Domain
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	var plan domainModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	out, err := r.client.CreateDomain(ctx, client.CreateDomainRequest{
-		Name:   plan.Name.ValueString(),
-		Zone:   plan.Zone.ValueBoolPointer(),
-		TeamID: plan.TeamID.ValueString(),
-	})
+	var zone *bool
+	if !plan.Zone.IsUnknown() {
+		zone = plan.Zone.ValueBoolPointer()
+	}
+	out, err := r.client.CreateDomain(ctx, plan.Name.ValueString(), plan.TeamID.ValueString(), zone)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error creating Domain",
-			"Could not create Domain, unexpected error: "+err.Error(),
-		)
+		resp.Diagnostics.AddError("Error adding domain", err.Error())
 		return
 	}
-
-	result, diags := responseToDomain(ctx, out)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	tflog.Info(ctx, "created Domain", map[string]any{
-		"team_id": result.TeamID.ValueString(),
-		"domain":  result.Name.ValueString(),
-	})
-
-	diags = resp.State.Set(ctx, result)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
 }
 
-// Read reads domain information from the Vercel API and updates terraform with it.
 func (r *domainResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state Domain
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	var state domainModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -208,139 +192,50 @@ func (r *domainResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error reading Domain",
-			fmt.Sprintf("Could not get Domain %s %s, unexpected error: %s",
-				state.TeamID.ValueString(),
-				state.Name.ValueString(),
-				err,
-			),
-		)
+		resp.Diagnostics.AddError("Error reading domain", err.Error())
 		return
 	}
-
-	result, diags := responseToDomain(ctx, out)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	tflog.Info(ctx, "read Domain", map[string]any{
-		"team_id": result.TeamID.ValueString(),
-		"domain":  result.Name.ValueString(),
-	})
-
-	diags = resp.State.Set(ctx, result)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
 }
 
-// Update updates the DNS zone of an existing apex domain. All other attributes require replacement.
 func (r *domainResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan Domain
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	var plan domainModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	out, err := r.client.UpdateDomain(ctx, client.UpdateDomainRequest{
-		Name:   plan.Name.ValueString(),
-		Zone:   plan.Zone.ValueBoolPointer(),
-		TeamID: plan.TeamID.ValueString(),
-	})
+	out, err := r.client.UpdateDomainZone(ctx, plan.Name.ValueString(), plan.TeamID.ValueString(), plan.Zone.ValueBool())
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error updating Domain",
-			fmt.Sprintf("Could not update Domain %s %s, unexpected error: %s",
-				plan.TeamID.ValueString(),
-				plan.Name.ValueString(),
-				err,
-			),
-		)
+		resp.Diagnostics.AddError("Error updating domain zone", err.Error())
 		return
 	}
-
-	result, diags := responseToDomain(ctx, out)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	tflog.Info(ctx, "updated Domain", map[string]any{
-		"team_id": result.TeamID.ValueString(),
-		"domain":  result.Name.ValueString(),
-	})
-
-	diags = resp.State.Set(ctx, result)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
 }
 
-// Delete removes an apex domain from Vercel.
 func (r *domainResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state Domain
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	var state domainModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	err := r.client.DeleteDomain(ctx, state.Name.ValueString(), state.TeamID.ValueString())
-	if client.NotFound(err) {
-		return
+	if err := r.client.DeleteDomain(ctx, state.Name.ValueString(), state.TeamID.ValueString()); err != nil {
+		resp.Diagnostics.AddError("Error deleting domain", err.Error())
 	}
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error deleting Domain",
-			fmt.Sprintf("Could not delete Domain %s %s, unexpected error: %s",
-				state.TeamID.ValueString(),
-				state.Name.ValueString(),
-				err,
-			),
-		)
-		return
-	}
-
-	tflog.Info(ctx, "deleted Domain", map[string]any{
-		"team_id": state.TeamID.ValueString(),
-		"domain":  state.Name.ValueString(),
-	})
 }
 
 func (r *domainResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	teamID, name, ok := splitInto1Or2(req.ID)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Error importing Domain",
-			fmt.Sprintf("Invalid id '%s' specified. should be in format \"team_id/domain_name\" or \"domain_name\"", req.ID),
-		)
+	if !ok || strings.HasPrefix(req.ID, "/") || len(name) > 253 || !domainNamePattern.MatchString(name) {
+		resp.Diagnostics.AddError("Error importing domain", fmt.Sprintf("Expected domain_name or team_id/domain_name, got %q.", req.ID))
 		return
 	}
 
 	out, err := r.client.GetDomain(ctx, name, teamID)
-	if client.NotFound(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error reading Domain",
-			fmt.Sprintf("Could not get Domain %s %s, unexpected error: %s",
-				teamID,
-				name,
-				err,
-			),
-		)
+		resp.Diagnostics.AddError("Error importing domain", err.Error())
 		return
 	}
-
-	result, diags := responseToDomain(ctx, out)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	tflog.Info(ctx, "imported Domain", map[string]any{
-		"team_id": result.TeamID.ValueString(),
-		"domain":  result.Name.ValueString(),
-	})
-
-	diags = resp.State.Set(ctx, result)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
 }

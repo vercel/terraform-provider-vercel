@@ -7,11 +7,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/vercel/terraform-provider-vercel/v4/client"
+
+	"github.com/vercel/terraform-provider-vercel/v5/client"
 )
 
-// Ensure the implementation satisfies the expected interfaces.
 var (
 	_ datasource.DataSource              = &domainDataSource{}
 	_ datasource.DataSourceWithConfigure = &domainDataSource{}
@@ -30,7 +29,6 @@ func (d *domainDataSource) Metadata(ctx context.Context, req datasource.Metadata
 }
 
 func (d *domainDataSource) Configure(ctx context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
-	// Prevent panic if the provider has not been configured.
 	if req.ProviderData == nil {
 		return
 	}
@@ -50,13 +48,11 @@ func (d *domainDataSource) Configure(ctx context.Context, req datasource.Configu
 // Schema returns the schema information for a domain data source.
 func (d *domainDataSource) Schema(_ context.Context, req datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: `
-Provides information about an existing Domain that has been added to a Vercel account or team.
-
-This is distinct from a ` + "`vercel_project_domain`" + `, which associates a domain name with a specific project.`,
+		Description: "Looks up an apex domain on a Vercel account or team without managing it. For project-specific DNS recommendations and configuration status, use `vercel_domain_config`.",
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
-				Description: "The name of the domain.",
+				Description: "The lowercase apex domain name, such as `example.com`. Use Punycode for internationalized names.",
+				Validators:  domainNameValidators,
 				Required:    true,
 			},
 			"team_id": schema.StringAttribute{
@@ -70,10 +66,6 @@ This is distinct from a ` + "`vercel_project_domain`" + `, which associates a do
 			},
 			"id": schema.StringAttribute{
 				Description: "The unique identifier of the domain.",
-				Computed:    true,
-			},
-			"verified": schema.BoolAttribute{
-				Description: "Whether the domain has its ownership verified.",
 				Computed:    true,
 			},
 			"nameservers": schema.ListAttribute{
@@ -92,7 +84,7 @@ This is distinct from a ` + "`vercel_project_domain`" + `, which associates a do
 				ElementType: types.StringType,
 			},
 			"created_at": schema.Int64Attribute{
-				Description: "Timestamp in milliseconds when the domain was created in the registry.",
+				Description: "Unix timestamp in milliseconds when the domain was added to Vercel.",
 				Computed:    true,
 			},
 			"expires_at": schema.Int64Attribute{
@@ -107,39 +99,17 @@ This is distinct from a ` + "`vercel_project_domain`" + `, which associates a do
 	}
 }
 
-// Read reads the domain information by requesting it from the Vercel API, and updates terraform
-// with this information.
 func (d *domainDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
-	var config Domain
-	diags := req.Config.Get(ctx, &config)
-	resp.Diagnostics.Append(diags...)
+	var config domainModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	out, err := d.client.GetDomain(ctx, config.Name.ValueString(), config.TeamID.ValueString())
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error reading Domain",
-			fmt.Sprintf("Could not get Domain %s %s, unexpected error: %s",
-				config.TeamID.ValueString(),
-				config.Name.ValueString(),
-				err,
-			),
-		)
+		resp.Diagnostics.AddError("Error reading domain", err.Error())
 		return
 	}
-
-	result, diags := responseToDomain(ctx, out)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	tflog.Info(ctx, "read Domain", map[string]any{
-		"team_id": result.TeamID.ValueString(),
-		"domain":  result.Name.ValueString(),
-	})
-
-	diags = resp.State.Set(ctx, result)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(setDomainState(ctx, &resp.State, out)...)
 }
