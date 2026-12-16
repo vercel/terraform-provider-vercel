@@ -146,6 +146,12 @@ jobs:
     name: Acceptance (${{ matrix.name }})
     needs: [acceptance, acceptance-plan]
     timeout-minutes: 45
+    # The sensitive shard and the compat suite share one testing team and its
+    # team member, so runs from different refs must not overlap. queue: max keeps
+    # waiting jobs instead of cancelling them.
+    concurrency:
+      group: terraform-acceptance-shared-team
+      queue: max
     strategy:
       max-parallel: 1
       fail-fast: false
@@ -188,6 +194,12 @@ jobs:
     if: ${{ github.event_name == 'push' }}
     needs: [acceptance-sensitive]
     timeout-minutes: 45
+    # The sensitive shard and the compat suite share one testing team and its
+    # team member, so runs from different refs must not overlap. queue: max keeps
+    # waiting jobs instead of cancelling them.
+    concurrency:
+      group: terraform-acceptance-shared-team
+      queue: max
     strategy:
       max-parallel: 1
       fail-fast: false
