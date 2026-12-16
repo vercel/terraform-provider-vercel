@@ -392,14 +392,10 @@ func (e *SharedEnvironmentVariable) toUpdateSharedEnvironmentVariableRequest(ctx
 	} else if !valueWO.IsNull() {
 		value = valueWO.ValueStringPointer()
 	}
-	// The API keeps the stored setting when the field is omitted, so a known
-	// false must be sent explicitly. An unknown value is omitted.
-	var applyToAllCustomEnvironments *bool
-	if !e.ApplyToAllCustomEnvironments.IsNull() && !e.ApplyToAllCustomEnvironments.IsUnknown() {
-		applyToAllCustomEnvironments = e.ApplyToAllCustomEnvironments.ValueBoolPointer()
-	}
 	return client.UpdateSharedEnvironmentVariableRequest{
-		ApplyToAllCustomEnvironments: applyToAllCustomEnvironments,
+		// The API keeps the stored setting when the field is omitted, so a
+		// known false must be sent. Unknown and null values are omitted.
+		ApplyToAllCustomEnvironments: knownBoolPointer(e.ApplyToAllCustomEnvironments),
 		Value:                        value,
 		Target:                       target,
 		Type:                         envVariableType,
