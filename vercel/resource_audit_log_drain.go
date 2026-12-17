@@ -230,6 +230,7 @@ func auditLogDrainFromAPI(ctx context.Context, out client.AuditLogDrain, prior *
 		if prior != nil && prior.HTTP != nil {
 			priorHTTP = *prior.HTTP
 		} else {
+			priorHTTP.Endpoint = types.StringNull()
 			priorHTTP.Headers = types.MapNull(types.StringType)
 			priorHTTP.Secret = types.StringNull()
 			priorHTTP.Compression = types.StringNull()
@@ -237,7 +238,11 @@ func auditLogDrainFromAPI(ctx context.Context, out client.AuditLogDrain, prior *
 
 		headers := priorHTTP.Headers
 		if out.HTTP.Headers != nil {
-			headersFromAPI, diags := types.MapValueFrom(ctx, types.StringType, out.HTTP.Headers)
+			apiHeaders, diags := drainHeadersFromAPI(ctx, out.HTTP.Headers, priorHTTP.Headers)
+			if diags.HasError() {
+				return AuditLogDrain{}, fmt.Errorf("converting Audit Log Drain HTTP headers: %s", diags.Errors()[0].Detail())
+			}
+			headersFromAPI, diags := types.MapValueFrom(ctx, types.StringType, apiHeaders)
 			if diags.HasError() {
 				return AuditLogDrain{}, fmt.Errorf("converting Audit Log Drain HTTP headers: %s", diags.Errors()[0].Detail())
 			}
@@ -248,12 +253,14 @@ func auditLogDrainFromAPI(ctx context.Context, out client.AuditLogDrain, prior *
 		}
 
 		secret := priorHTTP.Secret
-		if secret.IsNull() || secret.IsUnknown() {
-			secret = stringFromAPI(out.HTTP.Secret, secret)
+		if out.HTTP.Secret != nil {
+			secret = drainSecretFromAPI(*out.HTTP.Secret, secret)
+		} else if secret.IsUnknown() {
+			secret = types.StringNull()
 		}
 
 		result.HTTP = &AuditLogDrainHTTPConfig{
-			Endpoint:    types.StringValue(out.HTTP.Endpoint),
+			Endpoint:    drainEndpointFromAPI(out.HTTP.Endpoint, priorHTTP.Endpoint),
 			Encoding:    types.StringValue(out.HTTP.Encoding),
 			Compression: stringFromAPI(out.HTTP.Compression, priorHTTP.Compression),
 			Headers:     headers,
@@ -266,12 +273,13 @@ func auditLogDrainFromAPI(ctx context.Context, out client.AuditLogDrain, prior *
 		if prior != nil && prior.S3 != nil {
 			priorS3 = *prior.S3
 		} else {
+			priorS3.Endpoint = types.StringNull()
 			priorS3.ServerSideEncryption = types.StringNull()
 			priorS3.ObjectACL = types.StringNull()
 		}
 
 		result.S3 = &AuditLogDrainS3Config{
-			Endpoint:             types.StringValue(out.S3.Endpoint),
+			Endpoint:             drainEndpointFromAPI(out.S3.Endpoint, priorS3.Endpoint),
 			Encoding:             types.StringValue(out.S3.Encoding),
 			RoleARN:              types.StringValue(out.S3.RoleARN),
 			Region:               types.StringValue(out.S3.Region),

@@ -5,6 +5,7 @@ subcategory: ""
 description: |-
   Provides information about an existing Trace Drain.
   Trace Drains forward OpenTelemetry trace data from your deployments to an OTLP/HTTP compatible endpoint.
+  -> Note: If the Vercel API hides drain secrets in its responses, headers values and the endpoint credentials, path and query are returned masked (for example <redacted>).
 ---
 
 # vercel_trace_drain (Data Source)
@@ -12,6 +13,8 @@ description: |-
 Provides information about an existing Trace Drain.
 
 Trace Drains forward OpenTelemetry trace data from your deployments to an OTLP/HTTP compatible endpoint.
+
+-> **Note:** If the Vercel API hides drain secrets in its responses, `headers` values and the `endpoint` credentials, path and query are returned masked (for example `<redacted>`).
 
 ## Example Usage
 
