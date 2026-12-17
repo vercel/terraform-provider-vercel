@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/vercel/terraform-provider-vercel/v5/client"
@@ -99,6 +101,12 @@ func (a *perimeterTestAPI) serve(w http.ResponseWriter, r *http.Request) {
 			perimeterTestError(w, 404, "not_found", "Not Found")
 			return
 		}
+		for _, wl := range body.AuthorizedWorkloads {
+			if wl.Enforced {
+				perimeterTestError(w, 400, "bad_request", "enforced cannot be set when creating a perimeter")
+				return
+			}
+		}
 		a.nextID++
 		id := fmt.Sprintf("pmtr_%028d", a.nextID)
 		p := &client.Perimeter{
@@ -138,6 +146,16 @@ func (a *perimeterTestAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodPut:
+		for _, wl := range body.AuthorizedWorkloads {
+			if wl.Enforced && !wl.AllProjects {
+				perimeterTestError(w, 400, "bad_request", "enforced requires allProjects")
+				return
+			}
+			if holder := a.enforcer(wl.WorkloadType); wl.Enforced && holder != nil && holder != p {
+				perimeterTestError(w, 409, "perimeter_enforcement_conflict", fmt.Sprintf("%s is already enforced for %s in this team.", holder.Metadata.Name, wl.WorkloadType))
+				return
+			}
+		}
 		a.puts++
 		p.Policy = body.Policy
 		p.AuthorizedWorkloads = body.AuthorizedWorkloads
@@ -161,6 +179,42 @@ func (a *perimeterTestAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Metadata.Version++
 	_ = json.NewEncoder(w).Encode(p)
+}
+
+func (a *perimeterTestAPI) enforcer(workloadType string) *client.Perimeter {
+	for _, p := range a.perimeters {
+		for _, wl := range p.AuthorizedWorkloads {
+			if wl.Enforced && wl.WorkloadType == workloadType {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+// setEnforced changes enforcement outside Terraform.
+func (a *perimeterTestAPI) setEnforced(name string, enforced bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.find(name)
+	for i := range p.AuthorizedWorkloads {
+		if p.AuthorizedWorkloads[i].AllProjects {
+			p.AuthorizedWorkloads[i].Enforced = enforced
+		}
+	}
+	p.Metadata.Version++
+}
+
+func (a *perimeterTestAPI) enforcedTypes(t *testing.T, name string) string {
+	t.Helper()
+	var types []string
+	for _, wl := range a.get(t, name).AuthorizedWorkloads {
+		if wl.Enforced {
+			types = append(types, wl.WorkloadType)
+		}
+	}
+	sort.Strings(types)
+	return strings.Join(types, ",")
 }
 
 func (a *perimeterTestAPI) get(t *testing.T, name string) client.Perimeter {
@@ -560,6 +614,55 @@ func TestPerimeterValidation(t *testing.T) {
   }`,
 			err: "cannot both target Secure Compute",
 		},
+		"enforced for one project": {
+			config: `authorized_workload {
+    project_id     = "prj_1"
+    workload_types = ["sandbox"]
+    enforced       = true
+  }`,
+			err: "`enforced` requires `all_projects = true`",
+		},
+		"enforced with secure compute": {
+			config: `authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox"]
+    enforced       = true
+  }
+  route {
+    domains = ["example.com"]
+    type    = "secure_compute"
+    secure_compute_network {
+      network_id = "sn"
+      region     = "iad1"
+    }
+  }`,
+			err: "routes through Secure Compute cannot be enforced",
+		},
+		"two enforced blocks": {
+			config: `authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox"]
+    enforced       = true
+  }
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["function"]
+    enforced       = true
+  }`,
+			err: "may target all projects with `enforced =",
+		},
+		"type enforced and not": {
+			config: `authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox"]
+    enforced       = true
+  }
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox", "function"]
+  }`,
+			err: "Workload type `sandbox` is in two `all_projects` blocks",
+		},
 		"bad name": {
 			config: ``,
 			err:    "must use lowercase letters",
@@ -619,6 +722,7 @@ data "vercel_perimeter" "by_id" {
 					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "policy.allowed_domains.#", "0"),
 					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "authorized_workload.0.project_id", "prj_123"),
 					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "authorized_workload.0.all_projects", "false"),
+					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "authorized_workload.0.enforced", "false"),
 					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "default_route.type", "direct_internet"),
 					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "default_route.secure_compute_network.#", "0"),
 					tfresource.TestCheckResourceAttr("data.vercel_perimeter.by_id", "route.#", "0"),
@@ -682,4 +786,157 @@ func TestPerimeterConfigFromInternetPolicy(t *testing.T) {
 	if policy.User == nil || policy.Internet != nil || len(policy.User.AllowedDomains) != 2 {
 		t.Fatalf("policy should be written as user: %#v", policy)
 	}
+}
+
+func perimeterEnforcedConfig(blocks string) string {
+	return fmt.Sprintf("resource \"vercel_perimeter\" \"test\" {\n  name = \"team-baseline\"\n%s\n}\n", blocks)
+}
+
+func TestPerimeterEnforcement(t *testing.T) {
+	a, c := newPerimeterTestAPI(t)
+	enforcedBoth := perimeterEnforcedConfig(`
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox", "function"]
+    enforced       = true
+  }
+  authorized_workload {
+    project_id     = "prj_123"
+    workload_types = ["build"]
+  }`)
+	enforcedSandbox := perimeterEnforcedConfig(`
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox"]
+    enforced       = true
+  }
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["function"]
+  }`)
+	notEnforced := perimeterEnforcedConfig(`
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox", "function"]
+  }`)
+	expectEnforced := func(want string) tfresource.TestCheckFunc {
+		return func(*terraform.State) error {
+			if got := a.enforcedTypes(t, "team-baseline"); got != want {
+				return fmt.Errorf("enforced types = %q, want %q", got, want)
+			}
+			return nil
+		}
+	}
+	expectUpdate := tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction("vercel_perimeter.test", plancheck.ResourceActionUpdate),
+	}}
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: projectStaticIPsTestFactories(c),
+		CheckDestroy:             a.checkDestroy,
+		Steps: []tfresource.TestStep{
+			{
+				Config: enforcedBoth,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("vercel_perimeter.test", "version", "2"),
+					tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "authorized_workload.*", map[string]string{"all_projects": "true", "enforced": "true"}),
+					tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "authorized_workload.*", map[string]string{"project_id": "prj_123", "enforced": "false"}),
+					expectEnforced("function,sandbox"),
+				),
+			},
+			{Config: enforcedBoth, PlanOnly: true},
+			{
+				// Enforcement stopped outside Terraform shows as a diff and is restored.
+				PreConfig:        func() { a.setEnforced("team-baseline", false) },
+				Config:           enforcedBoth,
+				ConfigPlanChecks: expectUpdate,
+				Check:            expectEnforced("function,sandbox"),
+			},
+			{Config: enforcedSandbox, Check: expectEnforced("sandbox")},
+			{Config: enforcedSandbox, PlanOnly: true},
+			{
+				ResourceName:            "vercel_perimeter.test",
+				ImportState:             true,
+				ImportStateId:           "team_123/team-baseline",
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"change_message"},
+			},
+			{
+				// A config without enforced stops enforcement, with a diff.
+				Config:           notEnforced,
+				ConfigPlanChecks: expectUpdate,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "authorized_workload.*", map[string]string{"all_projects": "true", "enforced": "false"}),
+					expectEnforced(""),
+				),
+			},
+			{
+				// Enforcement started outside Terraform shows as a diff.
+				PreConfig:        func() { a.setEnforced("team-baseline", true) },
+				Config:           notEnforced,
+				ConfigPlanChecks: expectUpdate,
+				Check:            expectEnforced(""),
+			},
+			{Config: perimeterEnforcedConfig("")},
+		},
+	})
+}
+
+func TestPerimeterEnforcementConflictOnCreate(t *testing.T) {
+	a, c := newPerimeterTestAPI(t)
+	config := `
+resource "vercel_perimeter" "holder" {
+  name = "team-edge"
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox"]
+    enforced       = true
+  }
+}
+
+resource "vercel_perimeter" "test" {
+  name       = "team-baseline"
+  depends_on = [vercel_perimeter.holder]
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox"]
+    enforced       = true
+  }
+}
+`
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: projectStaticIPsTestFactories(c),
+		CheckDestroy:             a.checkDestroy,
+		Steps: []tfresource.TestStep{
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`(?s)was created, but\s+enforcement\s+could\s+not\s+be\s+turned\s+on.*team-edge\s+is\s+already\s+enforced\s+for\s+sandbox in\s+this\s+team\.\s+Only.*terraform\s+untaint`),
+			},
+			{
+				// The failed create leaves the resource tainted.
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("vercel_perimeter.test", "version", "1"),
+					tfresource.TestCheckTypeSetElemNestedAttrs("vercel_perimeter.test", "authorized_workload.*", map[string]string{"all_projects": "true", "enforced": "false"}),
+					func(*terraform.State) error {
+						if got := a.enforcedTypes(t, "team-baseline"); got != "" {
+							return fmt.Errorf("enforced types = %q, want none", got)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				PreConfig: func() {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					for _, p := range a.perimeters {
+						p.AuthorizedWorkloads = nil
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+			},
+		},
+	})
 }

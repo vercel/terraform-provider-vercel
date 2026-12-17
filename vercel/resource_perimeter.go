@@ -434,7 +434,7 @@ func perimeterAPIErrorDetail(err error) string {
 	case client.PerimeterConflict(err):
 		return fmt.Sprintf("%s. The Perimeter changed outside of Terraform since it was last read. Run `terraform apply -refresh-only` or plan again, then retry.", err)
 	case client.PerimeterEnforcementConflict(err):
-		return fmt.Sprintf("%s. Only one Perimeter of a team can enforce a workload type. Stop enforcing it on the other Perimeter first, then retry.", err)
+		return fmt.Sprintf("%s. Only one Perimeter of a team can enforce a workload type. Stop enforcing it on the other Perimeter first, then retry.", strings.TrimSuffix(err.Error(), "."))
 	}
 	return err.Error()
 }
