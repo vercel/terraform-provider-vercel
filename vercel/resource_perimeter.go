@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -213,6 +214,12 @@ A Perimeter is the network policy and outbound route behind Egress Firewall. It 
 								setvalidator.ValueStringsAre(stringvalidator.OneOf(perimeterWorkloadTypes...)),
 							},
 						},
+						"enforced": schema.BoolAttribute{
+							Optional:    true,
+							Computed:    true,
+							Default:     booldefault.StaticBool(false),
+							Description: "Enforce the Perimeter for every project in the team: new workloads of these types that do not name a Perimeter start in this one. Requires `all_projects = true`, and the Perimeter cannot route to Secure Compute. Only one Perimeter of a team can enforce a workload type. Setting it to `false`, or removing it, stops enforcement. To enforce only some of the authorized types, use a second `all_projects` block without `enforced`.",
+						},
 					},
 				},
 			},
@@ -315,14 +322,23 @@ func (r *perimeterResource) ValidateConfig(ctx context.Context, req resource.Val
 		}
 	}
 
+	enforced := false
 	if !config.AuthorizedWorkloads.IsNull() && !config.AuthorizedWorkloads.IsUnknown() {
 		var workloads []perimeterWorkloadModel
 		resp.Diagnostics.Append(config.AuthorizedWorkloads.ElementsAs(ctx, &workloads, false)...)
 		seen := map[string]bool{}
+		allProjectsTypes := map[string]int{}
 		for _, w := range workloads {
 			p := path.Root("authorized_workload")
-			if w.ProjectID.IsUnknown() || w.AllProjects.IsUnknown() {
+			if w.ProjectID.IsUnknown() || w.AllProjects.IsUnknown() || w.Enforced.IsUnknown() {
 				continue
+			}
+			if w.Enforced.ValueBool() {
+				enforced = true
+				if !w.AllProjects.ValueBool() {
+					resp.Diagnostics.AddAttributeError(p, "Invalid authorized workload", "`enforced` requires `all_projects = true`. A Perimeter is enforced for every project in the team, never for a single project.")
+					continue
+				}
 			}
 			if !w.AllProjects.IsNull() && !w.AllProjects.ValueBool() {
 				resp.Diagnostics.AddAttributeError(p, "Invalid authorized workload", "`all_projects` must be `true` when set. Use `project_id` to authorize a single project.")
@@ -335,6 +351,18 @@ func (r *perimeterResource) ValidateConfig(ctx context.Context, req resource.Val
 			key := "all projects"
 			if !w.ProjectID.IsNull() {
 				key = "project " + w.ProjectID.ValueString()
+			} else {
+				if w.Enforced.ValueBool() {
+					key = "all projects with `enforced = true`"
+				}
+				if !w.WorkloadTypes.IsUnknown() {
+					for _, workloadType := range setStrings(ctx, w.WorkloadTypes, &resp.Diagnostics) {
+						allProjectsTypes[workloadType]++
+						if allProjectsTypes[workloadType] == 2 {
+							resp.Diagnostics.AddAttributeError(p, "Duplicate authorized workload", "Workload type `"+workloadType+"` is in two `all_projects` blocks. List it only in the block with `enforced = true` to enforce it, or only in the other to authorize it without enforcing.")
+						}
+					}
+				}
 			}
 			if seen[key] {
 				resp.Diagnostics.AddAttributeError(p, "Duplicate authorized workload", "Only one `authorized_workload` block may target "+key+". Combine their `workload_types`.")
@@ -343,6 +371,7 @@ func (r *perimeterResource) ValidateConfig(ctx context.Context, req resource.Val
 		}
 	}
 
+	const enforcedSecureCompute = "A Perimeter that routes through Secure Compute cannot be enforced. Remove `enforced` from the `authorized_workload` blocks, or route directly to the internet."
 	defaultSecureCompute := false
 	if !config.DefaultRoute.IsNull() && !config.DefaultRoute.IsUnknown() {
 		var d perimeterDefaultRouteModel
@@ -352,6 +381,9 @@ func (r *perimeterResource) ValidateConfig(ctx context.Context, req resource.Val
 		}
 		validatePerimeterTarget(path.Root("default_route"), d.Type, d.Networks, &resp.Diagnostics)
 		defaultSecureCompute = d.Type.ValueString() == perimeterRouteSecureCompute
+		if enforced && defaultSecureCompute {
+			resp.Diagnostics.AddAttributeError(path.Root("default_route").AtName("type"), "Invalid default route", enforcedSecureCompute)
+		}
 	}
 
 	if !config.Routes.IsNull() && !config.Routes.IsUnknown() {
@@ -371,6 +403,9 @@ func (r *perimeterResource) ValidateConfig(ctx context.Context, req resource.Val
 			}
 			if defaultSecureCompute && route.Type.ValueString() == perimeterRouteSecureCompute {
 				resp.Diagnostics.AddAttributeError(p.AtName("type"), "Invalid route", "`default_route` and a `route` cannot both target Secure Compute.")
+			}
+			if enforced && route.Type.ValueString() == perimeterRouteSecureCompute {
+				resp.Diagnostics.AddAttributeError(p.AtName("type"), "Invalid route", enforcedSecureCompute)
 			}
 		}
 	}
@@ -398,6 +433,8 @@ func perimeterAPIErrorDetail(err error) string {
 		return fmt.Sprintf("%s. The Perimeter does not exist.", err)
 	case client.PerimeterConflict(err):
 		return fmt.Sprintf("%s. The Perimeter changed outside of Terraform since it was last read. Run `terraform apply -refresh-only` or plan again, then retry.", err)
+	case client.PerimeterEnforcementConflict(err):
+		return fmt.Sprintf("%s. Only one Perimeter of a team can enforce a workload type. Stop enforcing it on the other Perimeter first, then retry.", err)
 	}
 	return err.Error()
 }
@@ -419,11 +456,17 @@ func (r *perimeterResource) Create(ctx context.Context, req resource.CreateReque
 		return
 	}
 
+	// The API refuses enforced on create, so enforcement is turned on by a
+	// replacement right after.
+	workloads := cfg.workloadsToAPI(ownerID)
+	for i := range workloads {
+		workloads[i].Enforced = false
+	}
 	out, err := r.client.CreatePerimeter(ctx, client.CreatePerimeterRequest{
 		TeamID:              plan.TeamID.ValueString(),
 		Metadata:            client.CreatePerimeterMetadata{Name: plan.Name.ValueString()},
 		Policy:              cfg.policyToAPI(),
-		AuthorizedWorkloads: cfg.workloadsToAPI(ownerID),
+		AuthorizedWorkloads: workloads,
 		DefaultRoute:        cfg.DefaultRoute.toAPI(),
 		Routes:              cfg.routesToAPI(),
 	})
@@ -436,9 +479,37 @@ func (r *perimeterResource) Create(ctx context.Context, req resource.CreateReque
 		return
 	}
 
+	var enforceErr error
+	if cfg.enforced() {
+		var enforcedOut client.Perimeter
+		enforcedOut, enforceErr = r.client.PutPerimeter(ctx, client.PutPerimeterRequest{
+			TeamID:              plan.TeamID.ValueString(),
+			PerimeterID:         out.Metadata.ID,
+			PreviousVersion:     out.Metadata.Version,
+			Policy:              cfg.policyToAPI(),
+			AuthorizedWorkloads: cfg.workloadsToAPI(ownerID),
+			DefaultRoute:        cfg.DefaultRoute.toAPI(),
+			Routes:              cfg.routesToAPI(),
+			Description:         plan.ChangeMessage.ValueString(),
+		})
+		if enforceErr == nil {
+			out = enforcedOut
+		}
+	}
+
 	result, diags := toPerimeterResourceModel(ctx, out, plan)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if enforceErr != nil {
+		// State keeps the created Perimeter with enforcement off. Terraform
+		// marks it tainted because the create returned an error.
+		resp.Diagnostics.AddError("Error enforcing Perimeter", fmt.Sprintf(
+			"Perimeter %s (%s) was created, but enforcement could not be turned on: %s\n\nEnforcement is off and the state records it as off. "+
+				"Terraform marks the resource as tainted; replacing it fails while it authorizes workloads, so run `terraform untaint` on this resource, fix the cause, and apply again to turn enforcement on in place.",
+			out.Metadata.Name, out.Metadata.ID, perimeterAPIErrorDetail(enforceErr)))
+		resp.Diagnostics.Append(resp.State.Set(ctx, result)...)
 		return
 	}
 	tflog.Info(ctx, "Created Perimeter", map[string]any{"id": result.ID.ValueString(), "team_id": result.TeamID.ValueString(), "version": out.Metadata.Version})

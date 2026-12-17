@@ -124,6 +124,7 @@ func (d *perimeterDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 						"project_id":     schema.StringAttribute{Computed: true, Description: "The ID of the project. Null when `all_projects` is true."},
 						"all_projects":   schema.BoolAttribute{Computed: true, Description: "Whether every project in the team is authorized."},
 						"workload_types": stringSet("The workload types that can use the Perimeter."),
+						"enforced":       schema.BoolAttribute{Computed: true, Description: "Whether the Perimeter is enforced for these workload types in every project of the team."},
 					},
 				},
 			},

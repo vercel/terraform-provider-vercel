@@ -40,6 +40,7 @@ type perimeterWorkloadModel struct {
 	ProjectID     types.String `tfsdk:"project_id"`
 	AllProjects   types.Bool   `tfsdk:"all_projects"`
 	WorkloadTypes types.Set    `tfsdk:"workload_types"`
+	Enforced      types.Bool   `tfsdk:"enforced"`
 }
 
 type perimeterNetworkModel struct {
@@ -71,6 +72,7 @@ var (
 		"project_id":     types.StringType,
 		"all_projects":   types.BoolType,
 		"workload_types": types.SetType{ElemType: types.StringType},
+		"enforced":       types.BoolType,
 	}
 	perimeterNetworkAttrTypes = map[string]attr.Type{
 		"network_id": types.StringType,
@@ -101,6 +103,7 @@ type perimeterWorkloadGroup struct {
 	ProjectID     string
 	AllProjects   bool
 	WorkloadTypes []string
+	Enforced      bool
 }
 
 type perimeterRule struct {
@@ -177,16 +180,14 @@ func perimeterConfigFromAPI(p client.Perimeter) perimeterConfig {
 	groups := map[string]*perimeterWorkloadGroup{}
 	var keys []string
 	for _, w := range p.AuthorizedWorkloads {
-		key := "project/" + w.ProjectID
+		scope := perimeterWorkloadGroup{ProjectID: w.ProjectID, AllProjects: w.AllProjects, Enforced: w.AllProjects && w.Enforced}
 		if w.AllProjects {
-			key = "all"
+			scope.ProjectID = ""
 		}
+		key := perimeterWorkloadKey(scope)
 		g, ok := groups[key]
 		if !ok {
-			g = &perimeterWorkloadGroup{ProjectID: w.ProjectID, AllProjects: w.AllProjects}
-			if w.AllProjects {
-				g.ProjectID = ""
-			}
+			g = &scope
 			groups[key] = g
 			keys = append(keys, key)
 		}
@@ -270,10 +271,21 @@ func (cfg perimeterConfig) workloadsToAPI(ownerID string) []client.PerimeterAuth
 				ProjectID:    g.ProjectID,
 				AllProjects:  g.AllProjects,
 				WorkloadType: workloadType,
+				Enforced:     g.Enforced,
 			})
 		}
 	}
 	return out
+}
+
+// enforced reports whether any workload type is enforced.
+func (cfg perimeterConfig) enforced() bool {
+	for _, g := range cfg.Workloads {
+		if g.Enforced {
+			return true
+		}
+	}
+	return false
 }
 
 func (cfg perimeterConfig) routesToAPI() []client.PerimeterRouteRule {
@@ -355,6 +367,7 @@ func perimeterConfigFromModel(ctx context.Context, policy types.Object, workload
 				ProjectID:     m.ProjectID.ValueString(),
 				AllProjects:   m.AllProjects.ValueBool(),
 				WorkloadTypes: setStrings(ctx, m.WorkloadTypes, &diags),
+				Enforced:      m.Enforced.ValueBool(),
 			})
 		}
 		sort.Slice(cfg.Workloads, func(i, j int) bool {
@@ -380,7 +393,12 @@ func perimeterConfigFromModel(ctx context.Context, policy types.Object, workload
 	return cfg, diags
 }
 
+// perimeterWorkloadKey identifies an authorized_workload block. All projects
+// can have two: one enforced and one not.
 func perimeterWorkloadKey(g perimeterWorkloadGroup) string {
+	if g.AllProjects && g.Enforced {
+		return "all/enforced"
+	}
 	if g.AllProjects {
 		return "all"
 	}
@@ -459,6 +477,7 @@ func perimeterWorkloadsValue(ctx context.Context, cfg perimeterConfig, prior typ
 			ProjectID:     types.StringNull(),
 			AllProjects:   types.BoolNull(),
 			WorkloadTypes: stringSetValue(g.WorkloadTypes, types.SetNull(types.StringType), true),
+			Enforced:      types.BoolValue(g.Enforced),
 		}
 		if g.AllProjects {
 			m.AllProjects = types.BoolValue(true)

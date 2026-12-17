@@ -72,11 +72,14 @@ type PerimeterRouteRule struct {
 }
 
 // PerimeterAuthorizedWorkload sets exactly one of ProjectID or AllProjects.
+// Enforced requires AllProjects. The API refuses it on create, and a
+// replacement that omits it stops enforcement.
 type PerimeterAuthorizedWorkload struct {
 	OwnerID      string `json:"ownerId"`
 	ProjectID    string `json:"projectId,omitempty"`
 	AllProjects  bool   `json:"allProjects,omitempty"`
 	WorkloadType string `json:"workloadType"`
+	Enforced     bool   `json:"enforced,omitempty"`
 }
 
 // Perimeter is a Perimeter and its active configuration.
@@ -93,6 +96,13 @@ type Perimeter struct {
 func PerimeterConflict(err error) bool {
 	var apiErr APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == 409 && apiErr.Code == "conflict"
+}
+
+// PerimeterEnforcementConflict reports that another Perimeter of the team
+// already enforces a workload type.
+func PerimeterEnforcementConflict(err error) bool {
+	var apiErr APIError
+	return errors.As(err, &apiErr) && apiErr.Code == "perimeter_enforcement_conflict"
 }
 
 // PerimeterWorkloadsStillAuthorized reports that a Perimeter cannot be deleted
