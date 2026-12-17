@@ -2,6 +2,7 @@ package vercel
 
 import (
 	"context"
+	"net/url"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -79,12 +80,90 @@ func lookupDrainHeader(headers map[string]string, name string) (string, string, 
 	return "", "", false
 }
 
-// drainEndpointFromAPI keeps the prior endpoint when the API masks it.
+// drainEndpointFromAPI keeps the prior endpoint when the API returns the masked
+// form of it, so changes to the scheme, host, port or credentials still show up.
 func drainEndpointFromAPI(apiEndpoint string, prior types.String) types.String {
-	if containsDrainRedaction(apiEndpoint) && !prior.IsNull() && !prior.IsUnknown() {
+	if containsDrainRedaction(apiEndpoint) && !prior.IsNull() && !prior.IsUnknown() &&
+		maskedDrainEndpointsMatch(apiEndpoint, maskDrainEndpoint(prior.ValueString())) {
 		return prior
 	}
 	return types.StringValue(apiEndpoint)
+}
+
+// URL schemes for which JavaScript's URL normalizes an empty path to "/".
+var drainSpecialSchemes = map[string]bool{"http": true, "https": true, "ws": true, "wss": true, "ftp": true}
+
+var drainDefaultPorts = map[string]string{"http": "80", "https": "443", "ws": "80", "wss": "443", "ftp": "21"}
+
+// maskDrainEndpoint mirrors the API's masking of a drain endpoint.
+func maskDrainEndpoint(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return drainRedactedValue
+	}
+	password, _ := u.User.Password()
+	hasCredentials := u.User.Username() != "" || password != ""
+	path := u.EscapedPath()
+	if path == "" && drainSpecialSchemes[u.Scheme] {
+		path = "/"
+	}
+	hasPath := path != "/" || u.RawQuery != "" || u.Fragment != ""
+	if !hasCredentials && !hasPath {
+		return endpoint
+	}
+	credentials := ""
+	if hasCredentials {
+		credentials = drainRedactedValue + "@"
+	}
+	suffix := ""
+	if hasPath {
+		suffix = drainRedactedValue
+	}
+	return u.Scheme + "://" + credentials + u.Host + "/" + suffix
+}
+
+type maskedDrainEndpoint struct {
+	scheme         string
+	host           string
+	hasCredentials bool
+	hasPath        bool
+}
+
+// parseMaskedDrainEndpoint splits a masked endpoint by hand, since url.Parse
+// rejects "<redacted>" in the userinfo.
+func parseMaskedDrainEndpoint(endpoint string) (maskedDrainEndpoint, bool) {
+	scheme, rest, ok := strings.Cut(endpoint, "://")
+	if !ok || scheme == "" {
+		return maskedDrainEndpoint{}, false
+	}
+	scheme = strings.ToLower(scheme)
+	authority, tail := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority, tail = rest[:i], rest[i:]
+	}
+	result := maskedDrainEndpoint{scheme: scheme, hasPath: tail != "" && tail != "/"}
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		result.hasCredentials = true
+		authority = authority[i+1:]
+	}
+	host := strings.ToLower(authority)
+	if port, ok := drainDefaultPorts[scheme]; ok {
+		host = strings.TrimSuffix(host, ":"+port)
+	}
+	if host == "" {
+		return maskedDrainEndpoint{}, false
+	}
+	result.host = host
+	return result, true
+}
+
+func maskedDrainEndpointsMatch(a, b string) bool {
+	parsedA, okA := parseMaskedDrainEndpoint(a)
+	parsedB, okB := parseMaskedDrainEndpoint(b)
+	if !okA || !okB {
+		return !okA && !okB && strings.EqualFold(a, b)
+	}
+	return parsedA == parsedB
 }
 
 func isMaskedDrainSecret(secret string) bool {

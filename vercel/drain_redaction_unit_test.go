@@ -90,23 +90,57 @@ func TestDrainHeadersFromAPIWithoutPriorKeepsMaskedValues(t *testing.T) {
 	}
 }
 
+func TestMaskDrainEndpoint(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		endpoint string
+		want     string
+	}{
+		{endpoint: "https://example.com", want: "https://example.com"},
+		{endpoint: "https://example.com/", want: "https://example.com/"},
+		{endpoint: "https://example.com/logs", want: "https://example.com/<redacted>"},
+		{endpoint: "https://example.com?token=abc", want: "https://example.com/<redacted>"},
+		{endpoint: "https://user:pass@example.com", want: "https://<redacted>@example.com/"},
+		{endpoint: "https://user:pass@example.com:8443/logs", want: "https://<redacted>@example.com:8443/<redacted>"},
+		{endpoint: "s3://bucket", want: "s3://bucket/<redacted>"},
+		{endpoint: "not a url", want: "<redacted>"},
+	} {
+		if got := maskDrainEndpoint(tc.endpoint); got != tc.want {
+			t.Errorf("maskDrainEndpoint(%q) = %q, want %q", tc.endpoint, got, tc.want)
+		}
+	}
+}
+
 func TestDrainEndpointFromAPI(t *testing.T) {
 	t.Parallel()
 
-	prior := types.StringValue("https://user:pass@example.com/logs?token=abc")
+	withCredentials := types.StringValue("https://user:pass@example.com/logs?token=abc")
+	withoutCredentials := types.StringValue("https://example.com/logs")
 	for _, tc := range []struct {
+		name  string
 		api   string
 		prior types.String
 		want  types.String
 	}{
-		{api: "https://<redacted>@example.com/<redacted>", prior: prior, want: prior},
-		{api: "https://example.com/%3Credacted%3E", prior: prior, want: prior},
-		{api: "https://example.com/<redacted>", prior: types.StringNull(), want: types.StringValue("https://example.com/<redacted>")},
-		{api: "https://example.com", prior: types.StringValue("https://example.com"), want: types.StringValue("https://example.com")},
-		{api: "https://other.example.com/logs", prior: prior, want: types.StringValue("https://other.example.com/logs")},
+		{name: "same host and credentials", api: "https://<redacted>@example.com/<redacted>", prior: withCredentials, want: withCredentials},
+		{name: "same host", api: "https://example.com/<redacted>", prior: withoutCredentials, want: withoutCredentials},
+		{name: "url-encoded redaction", api: "https://example.com/%3Credacted%3E", prior: withoutCredentials, want: withoutCredentials},
+		{name: "normalized host and default port", api: "HTTPS://Example.COM:443/<redacted>", prior: withoutCredentials, want: withoutCredentials},
+		{name: "explicit default port in prior", api: "https://example.com/<redacted>", prior: types.StringValue("https://example.com:443/logs"), want: types.StringValue("https://example.com:443/logs")},
+		{name: "different host", api: "https://other.example.com/<redacted>", prior: withoutCredentials, want: types.StringValue("https://other.example.com/<redacted>")},
+		{name: "different port", api: "https://example.com:8443/<redacted>", prior: withoutCredentials, want: types.StringValue("https://example.com:8443/<redacted>")},
+		{name: "different scheme", api: "http://example.com/<redacted>", prior: withoutCredentials, want: types.StringValue("http://example.com/<redacted>")},
+		{name: "credentials added", api: "https://<redacted>@example.com/<redacted>", prior: withoutCredentials, want: types.StringValue("https://<redacted>@example.com/<redacted>")},
+		{name: "credentials removed", api: "https://example.com/<redacted>", prior: withCredentials, want: types.StringValue("https://example.com/<redacted>")},
+		{name: "path removed", api: "https://<redacted>@example.com/", prior: withCredentials, want: types.StringValue("https://<redacted>@example.com/")},
+		{name: "same s3 bucket", api: "s3://bucket/<redacted>", prior: types.StringValue("s3://bucket/prefix"), want: types.StringValue("s3://bucket/prefix")},
+		{name: "different s3 bucket", api: "s3://other/<redacted>", prior: types.StringValue("s3://bucket/prefix"), want: types.StringValue("s3://other/<redacted>")},
+		{name: "no prior", api: "https://example.com/<redacted>", prior: types.StringNull(), want: types.StringValue("https://example.com/<redacted>")},
+		{name: "not masked", api: "https://other.example.com/logs", prior: withCredentials, want: types.StringValue("https://other.example.com/logs")},
 	} {
 		if got := drainEndpointFromAPI(tc.api, tc.prior); !got.Equal(tc.want) {
-			t.Errorf("drainEndpointFromAPI(%q, %s) = %s, want %s", tc.api, tc.prior, got, tc.want)
+			t.Errorf("%s: drainEndpointFromAPI(%q, %s) = %s, want %s", tc.name, tc.api, tc.prior, got, tc.want)
 		}
 	}
 }
