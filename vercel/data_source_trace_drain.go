@@ -53,6 +53,8 @@ func (r *traceDrainDataSource) Schema(_ context.Context, req datasource.SchemaRe
 Provides information about an existing Trace Drain.
 
 Trace Drains forward OpenTelemetry trace data from your deployments to an OTLP/HTTP compatible endpoint.
+
+-> **Note:** If the Vercel API hides drain secrets in its responses, ` + "`headers`" + ` values and the ` + "`endpoint`" + ` credentials, path and query are returned masked (for example ` + "`<redacted>`" + `).
 `,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

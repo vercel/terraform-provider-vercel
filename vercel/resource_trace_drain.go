@@ -164,13 +164,17 @@ type TraceDrain struct {
 	Endpoint       types.String `tfsdk:"endpoint"`
 }
 
-func responseToTraceDrain(ctx context.Context, out client.TraceDrain, secret types.String, preferredSamplingRules types.List) (TraceDrain, diag.Diagnostics) {
+func responseToTraceDrain(ctx context.Context, out client.TraceDrain, secret types.String, preferredSamplingRules types.List, priorHeaders types.Map, priorEndpoint types.String) (TraceDrain, diag.Diagnostics) {
 	projectIDs, diags := types.SetValueFrom(ctx, types.StringType, out.ProjectIDs)
 	if diags.HasError() {
 		return TraceDrain{}, diags
 	}
 
-	headers, diags := types.MapValueFrom(ctx, types.StringType, out.Headers)
+	apiHeaders, diags := drainHeadersFromAPI(ctx, out.Headers, priorHeaders)
+	if diags.HasError() {
+		return TraceDrain{}, diags
+	}
+	headers, diags := types.MapValueFrom(ctx, types.StringType, apiHeaders)
 	if diags.HasError() {
 		return TraceDrain{}, diags
 	}
@@ -180,9 +184,7 @@ func responseToTraceDrain(ctx context.Context, out client.TraceDrain, secret typ
 		return TraceDrain{}, diags
 	}
 
-	if secret.IsNull() || secret.IsUnknown() {
-		secret = types.StringValue(out.Secret)
-	}
+	secret = drainSecretFromAPI(out.Secret, secret)
 
 	return TraceDrain{
 		ID:             types.StringValue(out.ID),
@@ -193,7 +195,7 @@ func responseToTraceDrain(ctx context.Context, out client.TraceDrain, secret typ
 		ProjectIDs:     projectIDs,
 		SamplingRules:  samplingRules,
 		Secret:         secret,
-		Endpoint:       types.StringValue(out.Endpoint),
+		Endpoint:       drainEndpointFromAPI(out.Endpoint, priorEndpoint),
 	}, nil
 }
 
@@ -243,7 +245,7 @@ func (r *traceDrainResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	result, diags := responseToTraceDrain(ctx, out, plan.Secret, plan.SamplingRules)
+	result, diags := responseToTraceDrain(ctx, out, plan.Secret, plan.SamplingRules, plan.Headers, plan.Endpoint)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -286,7 +288,7 @@ func (r *traceDrainResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 
-	result, diags := responseToTraceDrain(ctx, out, state.Secret, state.SamplingRules)
+	result, diags := responseToTraceDrain(ctx, out, state.Secret, state.SamplingRules, state.Headers, state.Endpoint)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -369,7 +371,7 @@ func (r *traceDrainResource) ImportState(ctx context.Context, req resource.Impor
 		return
 	}
 
-	result, diags := responseToTraceDrain(ctx, out, types.StringNull(), types.ListNull(drainSamplingRuleAttrType))
+	result, diags := responseToTraceDrain(ctx, out, types.StringNull(), types.ListNull(drainSamplingRuleAttrType), types.MapNull(types.StringType), types.StringNull())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return

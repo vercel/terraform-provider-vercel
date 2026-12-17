@@ -29,6 +29,8 @@ func TestResponseToLogDrainPreservesLegacySecret(t *testing.T) {
 		types.Int64Null(),
 		false,
 		types.ListNull(drainSamplingRuleAttrType),
+		types.MapNull(types.StringType),
+		types.StringNull(),
 	)
 	if diags.HasError() {
 		t.Fatal(diags)
@@ -54,6 +56,8 @@ func TestResponseToLogDrainOmitsWriteOnlySecret(t *testing.T) {
 		types.Int64Value(7),
 		true,
 		types.ListNull(drainSamplingRuleAttrType),
+		types.MapNull(types.StringType),
+		types.StringNull(),
 	)
 	if diags.HasError() {
 		t.Fatal(diags)

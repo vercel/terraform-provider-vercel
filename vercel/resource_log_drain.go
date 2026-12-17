@@ -272,7 +272,7 @@ type LogDrain struct {
 	Endpoint        types.String  `tfsdk:"endpoint"`
 }
 
-func responseToLogDrain(ctx context.Context, out client.LogDrain, secret types.String, secretWOVersion types.Int64, isWriteOnly bool, preferredRules types.List) (LogDrain, diag.Diagnostics) {
+func responseToLogDrain(ctx context.Context, out client.LogDrain, secret types.String, secretWOVersion types.Int64, isWriteOnly bool, preferredRules types.List, priorHeaders types.Map, priorEndpoint types.String) (LogDrain, diag.Diagnostics) {
 	projectIDs, diags := types.SetValueFrom(ctx, types.StringType, out.ProjectIDs)
 	if diags.HasError() {
 		return LogDrain{}, diags
@@ -288,7 +288,11 @@ func responseToLogDrain(ctx context.Context, out client.LogDrain, secret types.S
 		return LogDrain{}, diags
 	}
 
-	headers, diags := types.MapValueFrom(ctx, types.StringType, out.Headers)
+	apiHeaders, diags := drainHeadersFromAPI(ctx, out.Headers, priorHeaders)
+	if diags.HasError() {
+		return LogDrain{}, diags
+	}
+	headers, diags := types.MapValueFrom(ctx, types.StringType, apiHeaders)
 	if diags.HasError() {
 		return LogDrain{}, diags
 	}
@@ -307,8 +311,8 @@ func responseToLogDrain(ctx context.Context, out client.LogDrain, secret types.S
 
 	if isWriteOnly {
 		secret = types.StringNull()
-	} else if secret.IsNull() || secret.IsUnknown() {
-		secret = types.StringValue(out.Secret)
+	} else {
+		secret = drainSecretFromAPI(out.Secret, secret)
 	}
 
 	return LogDrain{
@@ -321,7 +325,7 @@ func responseToLogDrain(ctx context.Context, out client.LogDrain, secret types.S
 		Secret:          secret,
 		SecretWO:        types.StringNull(),
 		SecretWOVersion: secretWOVersion,
-		Endpoint:        types.StringValue(out.Endpoint),
+		Endpoint:        drainEndpointFromAPI(out.Endpoint, priorEndpoint),
 		Environments:    environments,
 		Headers:         headers,
 		Sources:         sources,
@@ -412,7 +416,7 @@ func (r *logDrainResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	result, diags := responseToLogDrain(ctx, out, plan.Secret, plan.SecretWOVersion, !secretWO.IsNull(), plan.SamplingRules)
+	result, diags := responseToLogDrain(ctx, out, plan.Secret, plan.SecretWOVersion, !secretWO.IsNull(), plan.SamplingRules, plan.Headers, plan.Endpoint)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -459,7 +463,7 @@ func (r *logDrainResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 
-	result, diags := responseToLogDrain(ctx, out, state.Secret, state.SecretWOVersion, state.Secret.IsNull(), state.SamplingRules)
+	result, diags := responseToLogDrain(ctx, out, state.Secret, state.SecretWOVersion, state.Secret.IsNull(), state.SamplingRules, state.Headers, state.Endpoint)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -547,7 +551,7 @@ func (r *logDrainResource) ImportState(ctx context.Context, req resource.ImportS
 		return
 	}
 
-	result, diags := responseToLogDrain(ctx, out, types.StringNull(), types.Int64Null(), writeOnly, types.ListNull(drainSamplingRuleAttrType))
+	result, diags := responseToLogDrain(ctx, out, types.StringNull(), types.Int64Null(), writeOnly, types.ListNull(drainSamplingRuleAttrType), types.MapNull(types.StringType), types.StringNull())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
