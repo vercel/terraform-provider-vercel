@@ -47,20 +47,19 @@ func (p *vercelProvider) Metadata(ctx context.Context, req provider.MetadataRequ
 func (p *vercelProvider) Schema(_ context.Context, req provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: `
-The Vercel provider is used to interact with resources supported by Vercel.
-The provider needs to be configured with the proper credentials before it can be used.
+Use the Vercel provider to manage Vercel resources with Terraform.
 
-Use the navigation to the left to read about the available resources.
+For CI/CD, we recommend OpenID Connect (OIDC) instead of a personal access token. The provider exchanges your job's identity token for a short-lived Vercel access token. With separate policies, you can give plan jobs read-only access and reserve writes for approved apply jobs. No long-lived Vercel secret is needed in CI.
         `,
 		Attributes: map[string]schema.Attribute{
 			"api_token": schema.StringAttribute{
 				Optional:    true,
-				Description: "The Vercel API Token to use. This can also be specified with the `VERCEL_API_TOKEN` shell environment variable. Tokens can be created from your [Vercel settings](https://vercel.com/account/tokens).",
+				Description: "For CI/CD, prefer [OIDC](#authenticating-with-oidc). For local runs or operations that require a user, create a [personal access token](https://vercel.com/account/tokens) and set `VERCEL_API_TOKEN` instead of putting the token in your configuration.",
 				Sensitive:   true,
 			},
 			"oidc_token": schema.StringAttribute{
 				Optional:    true,
-				Description: "An OIDC token issued by an external identity provider, such as your CI/CD provider, to exchange for a short-lived Vercel access token instead of using an `api_token`. This can also be specified with the `" + oidcTokenEnv + "` shell environment variable, or on HCP Terraform with the `" + tfcWorkloadIdentityTokenEnv + "` workload identity token. Requires `team`, and an OIDC federation policy for the Vercel CLI on that team that matches the token.",
+				Description: "The identity token issued to your job. For CI/CD, use the `" + oidcTokenEnv + "` environment variable or the `" + tfcWorkloadIdentityTokenEnv + "` workload identity token on HCP Terraform. Requires `team` and a matching Vercel CLI OIDC policy on that team.",
 				Sensitive:   true,
 			},
 			"oidc_token_file_path": schema.StringAttribute{
@@ -73,7 +72,7 @@ Use the navigation to the left to read about the available resources.
 			},
 			"team": schema.StringAttribute{
 				Optional:    true,
-				Description: "The default Vercel Team to use when creating resources or reading data sources. This can be provided as either a team slug, or team ID. The slug and ID are both available from the Team Settings page in the Vercel dashboard.",
+				Description: "The default team slug or ID for resources and data sources. Required for OIDC. Find both values in your team's settings in the Vercel dashboard.",
 			},
 		},
 	}

@@ -1,20 +1,14 @@
-# Configure the Vercel provider using the required_providers stanza.
-# You may optionally use a version directive to prevent breaking
-# changes occurring unannounced.
 terraform {
   required_providers {
     vercel = {
       source  = "vercel/vercel"
-      version = ">= 4.8"
+      version = "~> 5.32, >= 5.32.1"
     }
   }
 }
 
 provider "vercel" {
-  # Or omit this for the api_token to be read
-  # from the VERCEL_API_TOKEN environment variable
-  api_token = var.vercel_api_token
-
-  # Optional default team for all resources
+  # Set VERCEL_TERRAFORM_OIDC_TOKEN in each CI job.
+  # Use the team that owns the Vercel CLI OIDC policy.
   team = "your_team_slug_or_id"
 }

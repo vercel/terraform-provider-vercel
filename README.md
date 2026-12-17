@@ -3,6 +3,10 @@
 - [Terraform Website](https://developer.hashicorp.com/terraform)
 - [Terraform Documentation for this Provider](https://registry.terraform.io/providers/vercel/vercel/latest/docs)
 
+## Authentication
+
+**Use [OIDC for CI/CD](https://registry.terraform.io/providers/vercel/vercel/latest/docs#authenticating-with-oidc)** to give `terraform plan` read-only access and limit writes to trusted `terraform apply` jobs. The provider exchanges each job's identity token for a short-lived Vercel access token, so you don't need to store or rotate a personal access token in CI.
+
 ## Requirements
 
 - [Terraform](https://developer.hashicorp.com/terraform/install) 1.11 or higher
