@@ -37,3 +37,19 @@ resource "vercel_perimeter" "payments" {
     type    = "direct_internet"
   }
 }
+
+# Enforce a team baseline: new sandboxes and functions in every project of the
+# team that do not name a Perimeter start in this one.
+resource "vercel_perimeter" "baseline" {
+  name = "team-baseline"
+
+  policy {
+    denied_cidrs = ["169.254.0.0/16"]
+  }
+
+  authorized_workload {
+    all_projects   = true
+    workload_types = ["sandbox", "function"]
+    enforced       = true
+  }
+}

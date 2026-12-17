@@ -55,6 +55,7 @@ output "function_projects" {
 Read-Only:
 
 - `all_projects` (Boolean) Whether every project in the team is authorized.
+- `enforced` (Boolean) Whether the Perimeter is enforced for these workload types in every project of the team.
 - `project_id` (String) The ID of the project. Null when `all_projects` is true.
 - `workload_types` (Set of String) The workload types that can use the Perimeter.
 
