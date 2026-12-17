@@ -28,6 +28,7 @@ func TestMaskDrainHeaderValue(t *testing.T) {
 		{value: "01234567890abcd", want: "***********abcd"},
 		{value: "Bearer 0123456789abcd", want: "Bearer **********abcd"},
 		{value: "Bearer short", want: "Bearer <redacted>"},
+		{value: "bearer 0123456789abcd", want: "*****************abcd"},
 		{value: "Basic dXNlcjpwYXNzd29yZA==", want: "Basic ****************ZA=="},
 		{value: "Splunk 12345678-abcd-efgh", want: "Splunk **************efgh"},
 	} {
@@ -46,6 +47,7 @@ func TestDrainHeadersFromAPI(t *testing.T) {
 		"X-Short":       types.StringValue("short"),
 		"X-Encoded":     types.StringValue("encoded-value"),
 		"X-Changed":     types.StringValue("old-value-that-is-long"),
+		"X-Lower":       types.StringValue("bearer 0123456789abcd"),
 	})
 
 	got, diags := drainHeadersFromAPI(context.Background(), map[string]string{
@@ -55,6 +57,7 @@ func TestDrainHeadersFromAPI(t *testing.T) {
 		"X-Encoded":     "%3Credacted%3E",
 		"X-Changed":     "new-plaintext-value",
 		"X-Unknown":     "<redacted>",
+		"X-Lower":       "*****************abcd",
 	}, prior)
 	if diags.HasError() {
 		t.Fatal(diags)
@@ -67,6 +70,7 @@ func TestDrainHeadersFromAPI(t *testing.T) {
 		"X-Encoded":     "encoded-value",
 		"X-Changed":     "new-plaintext-value",
 		"X-Unknown":     "<redacted>",
+		"X-Lower":       "bearer 0123456789abcd",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("drainHeadersFromAPI() = %v, want %v", got, want)

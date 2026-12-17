@@ -26,8 +26,8 @@ func containsDrainRedaction(value string) bool {
 func maskDrainHeaderValue(value string) string {
 	prefix := ""
 	for _, scheme := range drainAuthSchemes {
-		if len(value) > len(scheme) && strings.EqualFold(value[:len(scheme)], scheme) {
-			prefix = value[:len(scheme)]
+		if len(value) > len(scheme) && strings.HasPrefix(value, scheme) {
+			prefix = scheme
 			value = value[len(scheme):]
 			break
 		}
