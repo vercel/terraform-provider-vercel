@@ -9,35 +9,104 @@ description: |-
 
 {{ .Description | trimspace }}
 
-## Example Usage
-
-{{ tffile "examples/provider/provider.tf" }}
+- [GitHub Actions](#github-actions)
+- [Separate plan and apply permissions](#separate-plan-and-apply-permissions)
+- [HCP Terraform](#terraform-cloud--hcp-terraform)
+- [Migrate from a personal access token](#migrate-from-a-personal-access-token)
+- [When to use a personal access token](#when-to-use-a-personal-access-token)
 
 ## Authenticating with OIDC
 
-Instead of a long-lived `api_token`, the provider can authenticate with an OIDC token issued by an external identity provider, such as your CI/CD provider. The provider exchanges it for a short-lived Vercel access token, so there is no Vercel secret to store or rotate.
+Use version `5.32.2` or later of the Vercel provider for these examples.
 
-The team needs an OIDC federation policy for the Vercel CLI that matches the issuer and claims of the OIDC token. Create it from the team's Build and Deployment settings, or with the `vercel_oidc_federation_policy` resource using `client = "vercel"`. The permissions of the policy decide what the provider can manage. They must include `read:team`, which the provider needs to look up the team.
+1. In your Vercel team's **Settings → Build and Deployment → OIDC Policies**, create a [Vercel CLI policy](https://vercel.com/docs/cli/oidc#create-a-vercel-cli-policy). Match the issuer, audience (`aud`), and claims that identify your job.
+2. Select the projects and commands the job needs. Under **Scopes enabled**, check that the policy includes `read:team` so the provider can look up your team.
+3. Set `team` to the slug or ID of the team that owns the policy.
 
-Then give the OIDC token to the provider with `oidc_token` or `oidc_token_file_path`, and set `team` to the team of the policy:
+{{ tffile "examples/provider/provider.tf" }}
 
-{{ tffile "examples/provider/oidc.tf" }}
+Request a fresh OIDC token in each job and set the `VERCEL_TERRAFORM_OIDC_TOKEN` environment variable. On [HCP Terraform](#terraform-cloud--hcp-terraform), use the workspace's workload identity instead.
 
-The access token is short-lived. The provider exchanges the OIDC token again shortly before the access token expires, which only works while the OIDC token is itself still valid: after that, the run fails when the access token expires. GitHub Actions OIDC tokens, for example, are valid for about 5 minutes. For longer runs, use `oidc_token_file_path` with a file that is kept up to date, which the provider reads again on every exchange.
+Avoid passing the token as a Terraform input variable. Terraform can save it in the plan file and reuse it during apply, when it may have expired or lack write access.
 
-When authenticating with OIDC:
+### GitHub Actions
 
-- The access token only gives access to the team set in `team`. To manage several teams, create a policy on each team and use one provider configuration per team.
-- The access token belongs to the Vercel CLI app rather than to a user. Vercel API endpoints that require a user, such as the ones behind `vercel_oidc_federation_policy`, reject it.
-- Prefer the environment variables to Terraform variables for the OIDC token. Terraform saves variable values in plan files, so applying a saved plan would exchange the OIDC token from the time of the plan, which may have expired.
-- Environment variables are only read when the provider configuration sets none of `api_token`, `oidc_token` and `oidc_token_file_path`. `VERCEL_API_TOKEN` takes precedence over the OIDC ones, and the provider warns when both are set.
+In the policy, select GitHub Actions and restrict access to your repository and plan workflow. For example, the default audience for the `acme/web` repository is `https://github.com/acme`.
+
+Give the job `id-token: write` so it can request an OIDC token. This example masks the token in the logs and passes it only to `terraform plan`:
+
+```yaml
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform init
+      - name: Plan with Vercel OIDC
+        shell: bash
+        run: |
+          token=$(curl -fsS \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
+          echo "::add-mask::$token"
+          VERCEL_TERRAFORM_OIDC_TOKEN="$token" terraform plan
+```
+
+If your policy uses a custom audience, add `-G --data-urlencode "audience=YOUR_AUDIENCE"` to the `curl` command.
+
+### Separate plan and apply permissions
+
+Vercel matches policies against the claims in the job's OIDC token, regardless of which Terraform command you run. Use different claims for each policy so a plan job can't use the apply policy:
+
+- **Plan:** Match the plan workflow. Grant `read:team` and the read permissions needed to refresh resources and read data sources.
+- **Apply:** Match a separate workflow on a protected branch. Require approval before the job requests its own token. Grant `read:team` and the read and write permissions needed to apply changes.
+
+Vercel [combines the permissions of all selected CLI commands](https://vercel.com/docs/cli/oidc#understand-command-based-permissions). Check **Scopes enabled** on the plan policy to make sure none of those commands grant write access.
+
+If multiple policies match, use `oidc_policy_id` or `VERCEL_TERRAFORM_OIDC_POLICY_ID` to select one. A job can select any policy it matches.
 
 ### Terraform Cloud / HCP Terraform
 
-The provider also reads the [workload identity token](https://developer.hashicorp.com/terraform/cloud-docs/dynamic-provider-credentials/workload-identity-tokens) that HCP Terraform injects in `TFC_WORKLOAD_IDENTITY_TOKEN_VERCEL`, after every other source above. To use it:
+HCP Terraform issues a separate [workload identity token](https://developer.hashicorp.com/terraform/cloud-docs/dynamic-provider-credentials/workload-identity-tokens) for each run phase.
 
-1. Set the `TFC_WORKLOAD_IDENTITY_AUDIENCE_VERCEL` environment variable on the workspace, for example to `https://vercel.com/api/login/oauth/token`. HCP Terraform then gives every plan and apply a token with that audience. The untagged `TFC_WORKLOAD_IDENTITY_TOKEN` is not read, because its audience is shared by every consumer of the workspace's generic token.
-2. Create the federation policy with issuer `https://app.terraform.io`, and claims that match the audience and the workspace, such as `terraform_organization_name`, `terraform_workspace_name` and `terraform_run_phase`.
-3. Set `team` in the provider configuration, and leave `api_token` and `VERCEL_API_TOKEN` unset.
+1. Set the workspace environment variable `TFC_WORKLOAD_IDENTITY_AUDIENCE_VERCEL` to the audience your policies expect, for example `https://vercel.com/api/login/oauth/token`.
+2. Create two Vercel CLI policies with issuer `https://app.terraform.io`. Match `aud`, `terraform_organization_name`, and `terraform_workspace_name` on both.
+3. Set the `terraform_run_phase` claim to `plan` on the read-only policy and `apply` on the policy that allows writes.
+4. Set `team` in the provider block and leave other credentials unset. The provider reads `TFC_WORKLOAD_IDENTITY_TOKEN_VERCEL`, not the untagged `TFC_WORKLOAD_IDENTITY_TOKEN`.
+
+### Migrate from a personal access token
+
+1. Move operations that [require a user](#when-to-use-a-personal-access-token) to a separate configuration. Set up OIDC policies and job tokens for the remaining operations.
+2. Remove `api_token` from the provider block and unset `VERCEL_API_TOKEN` in CI. **`VERCEL_API_TOKEN` takes precedence over all OIDC environment variables.**
+3. Run a new plan and an approved apply with OIDC. Once no jobs depend on the old token, revoke it and delete the stored secret.
+
+The provider checks environment variables only when you omit `api_token`, `oidc_token`, and `oidc_token_file_path` from the provider block. It uses the first nonempty value in this order:
+
+1. `VERCEL_API_TOKEN`
+2. `VERCEL_TERRAFORM_OIDC_TOKEN`
+3. `VERCEL_TERRAFORM_OIDC_TOKEN_FILE_PATH`
+4. `TFC_WORKLOAD_IDENTITY_TOKEN_VERCEL`
+
+### Long-running jobs
+
+The provider needs a valid OIDC token to renew the Vercel access token. For long runs, have your CI system keep a fresh OIDC token in a file. Point `VERCEL_TERRAFORM_OIDC_TOKEN_FILE_PATH` or `oidc_token_file_path` at that file. The provider rereads it on each exchange.
+
+{{ tffile "examples/provider/oidc.tf" }}
+
+### Multiple teams
+
+Each exchange grants access to one team. Create a policy on each team and use a separate provider configuration for each.
+
+## When to use a personal access token
+
+Use a [personal access token](https://vercel.com/account/tokens) for local runs without OIDC or for operations that require a user, such as deleting a project or managing OIDC policies. Set `VERCEL_API_TOKEN` only where needed.
+
+[Scoping the token](https://vercel.com/docs/accounts/access-tokens#token-scoping-levels) to a team or project limits which resources it can access, but doesn't make it read-only.
+
+To manage policies with Terraform, use [vercel_oidc_federation_policy](https://registry.terraform.io/providers/vercel/vercel/latest/docs/resources/oidc_federation_policy) with `client = "vercel"` in a separate configuration authenticated as a user. The OIDC access token belongs to the Vercel CLI app and can't manage its own policy.
 
 {{ .SchemaMarkdown | trimspace }}

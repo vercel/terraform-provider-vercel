@@ -3,6 +3,10 @@
 - [Terraform Website](https://developer.hashicorp.com/terraform)
 - [Terraform Documentation for this Provider](https://registry.terraform.io/providers/vercel/vercel/latest/docs)
 
+## Authentication
+
+For CI/CD, we recommend [OpenID Connect (OIDC)](https://registry.terraform.io/providers/vercel/vercel/latest/docs#authenticating-with-oidc). Each job gets a short-lived Vercel access token, so you don't need to store a personal access token in CI. Use separate policies to give plan jobs read-only access and reserve writes for approved apply jobs.
+
 ## Requirements
 
 - [Terraform](https://developer.hashicorp.com/terraform/install) 1.11 or higher
