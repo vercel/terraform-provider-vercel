@@ -2,7 +2,7 @@ terraform {
   required_providers {
     vercel = {
       source  = "vercel/vercel"
-      version = "~> 5.32, >= 5.32.2"
+      version = ">= 5.32.2"
     }
   }
 }
