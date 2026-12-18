@@ -49,12 +49,12 @@ func (p *vercelProvider) Schema(_ context.Context, req provider.SchemaRequest, r
 		Description: `
 Use the Vercel provider to manage Vercel resources with Terraform.
 
-For CI/CD, we recommend OpenID Connect (OIDC) instead of a personal access token. The provider exchanges your job's identity token for a short-lived Vercel access token. With separate policies, you can give plan jobs read-only access and reserve writes for approved apply jobs. No long-lived Vercel secret is needed in CI.
+For CI/CD, we recommend OpenID Connect (OIDC). The provider exchanges each job's identity token for a short-lived Vercel access token, so you don't need to store a personal access token in CI.
         `,
 		Attributes: map[string]schema.Attribute{
 			"api_token": schema.StringAttribute{
 				Optional:    true,
-				Description: "For CI/CD, prefer [OIDC](#authenticating-with-oidc). For local runs or operations that require a user, create a [personal access token](https://vercel.com/account/tokens) and set `VERCEL_API_TOKEN` instead of putting the token in your configuration.",
+				Description: "The Vercel API token used to authenticate the provider. You can also set it with the `VERCEL_API_TOKEN` environment variable. For CI/CD, we recommend OIDC.",
 				Sensitive:   true,
 			},
 			"oidc_token": schema.StringAttribute{

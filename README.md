@@ -5,7 +5,7 @@
 
 ## Authentication
 
-**Use [OIDC for CI/CD](https://registry.terraform.io/providers/vercel/vercel/latest/docs#authenticating-with-oidc)** to give `terraform plan` read-only access and limit writes to trusted `terraform apply` jobs. The provider exchanges each job's identity token for a short-lived Vercel access token, so you don't need to store or rotate a personal access token in CI.
+For CI/CD, we recommend [OpenID Connect (OIDC)](https://registry.terraform.io/providers/vercel/vercel/latest/docs#authenticating-with-oidc). Each job gets a short-lived Vercel access token, so you don't need to store a personal access token in CI. Use separate policies to give plan jobs read-only access and reserve writes for approved apply jobs.
 
 ## Requirements
 
