@@ -67,12 +67,17 @@ func TestUpdateDeploymentRetention(t *testing.T) {
 func TestDeploymentRetentionOptionsRoundTrip(t *testing.T) {
 	t.Parallel()
 
+	if len(vercelclient.DeploymentRetentionStringToDays) != len(vercelclient.DeploymentRetentionDaysToString) {
+		t.Fatalf("retention maps differ in size")
+	}
+	for option, days := range vercelclient.DeploymentRetentionStringToDays {
+		if got := vercelclient.DeploymentRetentionDaysToString[days]; got != option {
+			t.Fatalf("expected %d days to read as %s, got %q", days, option, got)
+		}
+	}
 	for option, days := range map[string]int{"2w": 14, "2y": 730, "3y": 1095} {
 		if got := vercelclient.DeploymentRetentionStringToDays[option]; got != days {
 			t.Fatalf("expected %s to be %d days, got %d", option, days, got)
-		}
-		if got := vercelclient.DeploymentRetentionDaysToString[days]; got != option {
-			t.Fatalf("expected %d days to read as %s, got %q", days, option, got)
 		}
 	}
 }

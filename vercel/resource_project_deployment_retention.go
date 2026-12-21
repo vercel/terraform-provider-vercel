@@ -72,7 +72,7 @@ For more detailed information, please see the [Vercel documentation](https://ver
 			"expiration_preview": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for preview deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y', '2y', '3y', 'unlimited'.",
+				Description: "The retention period for preview deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y', '2y', '3y'.",
 				Default:     stringdefault.StaticString("6m"),
 				Validators: []validator.String{
 					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "2y", "3y", "unlimited"),
@@ -90,7 +90,7 @@ For more detailed information, please see the [Vercel documentation](https://ver
 			"expiration_canceled": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for canceled deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y', 'unlimited'.",
+				Description: "The retention period for canceled deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y'.",
 				Default:     stringdefault.StaticString("1m"),
 				Validators: []validator.String{
 					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
@@ -99,7 +99,7 @@ For more detailed information, please see the [Vercel documentation](https://ver
 			"expiration_errored": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for errored deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y', 'unlimited'.",
+				Description: "The retention period for errored deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y'.",
 				Default:     stringdefault.StaticString("3m"),
 				Validators: []validator.String{
 					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
