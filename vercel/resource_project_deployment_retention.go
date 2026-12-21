@@ -72,37 +72,37 @@ For more detailed information, please see the [Vercel documentation](https://ver
 			"expiration_preview": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for preview deployments. Should be one of '1d', '1w', '1m', '2m', '3m', '6m', '1y'.",
+				Description: "The retention period for preview deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y', '2y', '3y'.",
 				Default:     stringdefault.StaticString("6m"),
 				Validators: []validator.String{
-					stringvalidator.OneOf("1d", "1w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
+					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "2y", "3y", "unlimited"),
 				},
 			},
 			"expiration_production": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for production deployments. Should be one of '1d', '1w', '1m', '2m', '3m', '6m', '1y'.",
+				Description: "The retention period for production deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y', '2y', '3y', 'unlimited'.",
 				Default:     stringdefault.StaticString("1y"),
 				Validators: []validator.String{
-					stringvalidator.OneOf("1d", "1w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
+					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "2y", "3y", "unlimited"),
 				},
 			},
 			"expiration_canceled": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for canceled deployments. Should be one of '1d', '1w', '1m', '2m', '3m', '6m', '1y'.",
+				Description: "The retention period for canceled deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y'.",
 				Default:     stringdefault.StaticString("1m"),
 				Validators: []validator.String{
-					stringvalidator.OneOf("1d", "1w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
+					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
 				},
 			},
 			"expiration_errored": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The retention period for errored deployments. Should be one of '1d', '1w', '1m', '2m', '3m', '6m', '1y'.",
+				Description: "The retention period for errored deployments. Should be one of '1d', '1w', '2w', '1m', '2m', '3m', '6m', '1y'.",
 				Default:     stringdefault.StaticString("3m"),
 				Validators: []validator.String{
-					stringvalidator.OneOf("1d", "1w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
+					stringvalidator.OneOf("1d", "1w", "2w", "1m", "2m", "3m", "6m", "1y", "unlimited"),
 				},
 			},
 			"project_id": schema.StringAttribute{

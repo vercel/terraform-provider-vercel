@@ -34,22 +34,28 @@ type DeploymentExpirationResponse struct {
 var DeploymentRetentionDaysToString = map[int]string{
 	1:     "1d",
 	7:     "1w",
+	14:    "2w",
 	30:    "1m",
 	60:    "2m",
 	90:    "3m",
 	180:   "6m",
 	365:   "1y",
+	730:   "2y",
+	1095:  "3y",
 	36500: "unlimited",
 }
 
 var DeploymentRetentionStringToDays = map[string]int{
 	"1d":        1,
 	"1w":        7,
+	"2w":        14,
 	"1m":        30,
 	"2m":        60,
 	"3m":        90,
 	"6m":        180,
 	"1y":        365,
+	"2y":        730,
+	"3y":        1095,
 	"unlimited": 36500,
 }
 
