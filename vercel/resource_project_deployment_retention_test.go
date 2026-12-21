@@ -57,6 +57,26 @@ func TestAcc_ProjectDeploymentRetention(t *testing.T) {
 				),
 			},
 			{
+				Config: cfg(testAccProjectDeploymentRetentionsConfigTwoWeeks(nameSuffix, testGithubRepo(t))),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccProjectDeploymentRetentionExists(testClient(t), "vercel_project_deployment_retention.example", testTeam(t)),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_preview", "2w"),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_production", "2w"),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_canceled", "2w"),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_errored", "2w"),
+				),
+			},
+			{
+				Config: cfg(testAccProjectDeploymentRetentionsConfigMultiYear(nameSuffix, testGithubRepo(t))),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccProjectDeploymentRetentionExists(testClient(t), "vercel_project_deployment_retention.example", testTeam(t)),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_preview", "2y"),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_production", "3y"),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_canceled", "1y"),
+					resource.TestCheckResourceAttr("vercel_project_deployment_retention.example", "expiration_errored", "2w"),
+				),
+			},
+			{
 				Config: cfg(testAccProjectDeploymentRetentionsConfigUpdated(nameSuffix, testGithubRepo(t))),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccProjectDeploymentRetentionExists(testClient(t), "vercel_project_deployment_retention.example", testTeam(t)),
@@ -125,6 +145,48 @@ resource "vercel_project" "example" {
 
 resource "vercel_project_deployment_retention" "example" {
 	project_id = vercel_project.example.id
+}
+`, projectName, githubRepo)
+}
+
+func testAccProjectDeploymentRetentionsConfigTwoWeeks(projectName string, githubRepo string) string {
+	return fmt.Sprintf(`
+resource "vercel_project" "example" {
+	name = "test-acc-example-project-%[1]s"
+
+	git_repository = {
+		type = "github"
+		repo = "%[2]s"
+	}
+}
+
+resource "vercel_project_deployment_retention" "example" {
+	project_id = vercel_project.example.id
+	expiration_preview    = "2w"
+	expiration_production = "2w"
+	expiration_canceled   = "2w"
+	expiration_errored    = "2w"
+}
+`, projectName, githubRepo)
+}
+
+func testAccProjectDeploymentRetentionsConfigMultiYear(projectName string, githubRepo string) string {
+	return fmt.Sprintf(`
+resource "vercel_project" "example" {
+	name = "test-acc-example-project-%[1]s"
+
+	git_repository = {
+		type = "github"
+		repo = "%[2]s"
+	}
+}
+
+resource "vercel_project_deployment_retention" "example" {
+	project_id = vercel_project.example.id
+	expiration_preview    = "2y"
+	expiration_production = "3y"
+	expiration_canceled   = "1y"
+	expiration_errored    = "2w"
 }
 `, projectName, githubRepo)
 }
