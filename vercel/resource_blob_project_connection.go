@@ -174,6 +174,21 @@ func skipBlobReadWriteToken(enabled types.Bool) *bool {
 	return &skip
 }
 
+// plannedBlobConnectionEnvVars returns the environment variables a connection
+// has once the plan is applied, for when the API doesn't let us read them.
+// Omitted attributes are only unknown here when there is no prior value, so
+// they get the defaults of a new connection.
+func plannedBlobConnectionEnvVars(plan BlobProjectConnectionModel) []string {
+	names := []string{}
+	if plan.OIDCEnabled.ValueBool() {
+		names = append(names, blobStoreIDEnvVarSuffix, blobWebhookPublicKeyEnvVarSuffix)
+	}
+	if plan.ReadWriteTokenEnabled.IsNull() || plan.ReadWriteTokenEnabled.IsUnknown() || plan.ReadWriteTokenEnabled.ValueBool() {
+		names = append(names, blobReadWriteTokenEnvVarSuffix)
+	}
+	return names
+}
+
 // validateBlobReadWriteTokenAdded reports a token the API silently left out,
 // which it does when the store's token is revoked.
 func validateBlobReadWriteTokenAdded(plan, result BlobProjectConnectionModel) (diags diag.Diagnostics) {
@@ -218,6 +233,9 @@ func (r *blobProjectConnectionResource) Create(ctx context.Context, req resource
 			fmt.Sprintf("Could not connect Blob store %s to project %s, unexpected error: %s", plan.BlobStoreID.ValueString(), plan.ProjectID.ValueString(), err),
 		)
 		return
+	}
+	if connection.EnvironmentVariables == nil {
+		connection.EnvironmentVariables = plannedBlobConnectionEnvVars(plan)
 	}
 
 	resolvedTeamID := r.client.TeamID(plan.TeamID.ValueString())
@@ -320,6 +338,9 @@ func (r *blobProjectConnectionResource) Update(ctx context.Context, req resource
 			fmt.Sprintf("Could not update Blob store project connection %s %s, unexpected error: %s", plan.BlobStoreID.ValueString(), plan.ID.ValueString(), err),
 		)
 		return
+	}
+	if connection.EnvironmentVariables == nil {
+		connection.EnvironmentVariables = plannedBlobConnectionEnvVars(plan)
 	}
 
 	resolvedTeamID := r.client.TeamID(plan.TeamID.ValueString())

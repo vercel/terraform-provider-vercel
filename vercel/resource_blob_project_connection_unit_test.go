@@ -340,6 +340,87 @@ data "vercel_blob_project_connections" "test" {
 	}})
 }
 
+func TestBlobProjectConnectionAppliesWithoutStoreAccess(t *testing.T) {
+	const (
+		oidcOnly      = "oidc_enabled = true\nread_write_token_enabled = false"
+		tokenExplicit = "read_write_token_enabled = true"
+		assetsPrefix  = "\nenv_var_prefix = \"ASSETS\""
+	)
+
+	for _, tt := range []struct {
+		name                              string
+		create, update                    string
+		createdOIDC, createdToken         bool
+		updatedOIDC, updatedToken         bool
+		wantCreateWrites, wantUpdateWrite []string
+	}{
+		{
+			name:   "defaults",
+			create: "", createdToken: true,
+			update: assetsPrefix, updatedToken: true,
+			wantCreateWrites: []string{"create oidc=false skip=unset"},
+			wantUpdateWrite:  []string{"update skip=false"},
+		},
+		{
+			name:   "explicit token",
+			create: tokenExplicit, createdToken: true,
+			update: tokenExplicit + assetsPrefix, updatedToken: true,
+			wantCreateWrites: []string{"create oidc=false skip=false"},
+			wantUpdateWrite:  []string{"update skip=false"},
+		},
+		{
+			name:   "OIDC only",
+			create: oidcOnly, createdOIDC: true,
+			update: oidcOnly + assetsPrefix, updatedOIDC: true,
+			wantCreateWrites: []string{"create oidc=true skip=true"},
+			wantUpdateWrite:  []string{"update skip=true"},
+		},
+		{
+			name:   "omitted attributes keep prior credentials",
+			create: oidcOnly, createdOIDC: true,
+			update: assetsPrefix, updatedOIDC: true,
+			wantCreateWrites: []string{"create oidc=true skip=true"},
+			wantUpdateWrite:  []string{"update skip=true"},
+		},
+		{
+			name:   "defaults to OIDC only",
+			create: "", createdToken: true,
+			update: oidcOnly + assetsPrefix, updatedOIDC: true,
+			wantCreateWrites: []string{"create oidc=false skip=unset"},
+			wantUpdateWrite:  []string{"upgrade", "update skip=true"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api, url := newBlobConnectionTestAPI(t)
+			api.storeForbidden = true
+			tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+				{
+					Config: blobConnectionTestConfig(tt.create),
+					Check: tfresource.ComposeAggregateTestCheckFunc(
+						api.checkWrites(tt.wantCreateWrites...),
+						checkBlobConnectionCredentials("BLOB", tt.createdOIDC, tt.createdToken),
+					),
+				},
+				{
+					Config:           blobConnectionTestConfig(tt.update),
+					ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionUpdate),
+					Check: tfresource.ComposeAggregateTestCheckFunc(
+						api.checkWrites(tt.wantUpdateWrite...),
+						checkBlobConnectionCredentials("ASSETS", tt.updatedOIDC, tt.updatedToken),
+					),
+				},
+				{
+					// The values saved without store access match what the API reports.
+					PreConfig:        api.set(func() { api.storeForbidden = false }),
+					Config:           blobConnectionTestConfig(tt.update),
+					ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
+					Check:            checkBlobConnectionCredentials("ASSETS", tt.updatedOIDC, tt.updatedToken),
+				},
+			}})
+		})
+	}
+}
+
 func TestBlobConnectionEnvVarName(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
