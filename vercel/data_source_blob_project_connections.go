@@ -97,7 +97,7 @@ func (d *blobProjectConnectionsDataSource) Schema(_ context.Context, _ datasourc
 						},
 						"read_write_token_env_var_name": schema.StringAttribute{
 							Computed:    true,
-							Description: "The generated environment variable name that contains the Blob read/write token.",
+							Description: "The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token or its environment variables can't be read.",
 						},
 						"production_deployment_id": schema.StringAttribute{
 							Computed:    true,

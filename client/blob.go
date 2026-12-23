@@ -20,6 +20,14 @@ type BlobStore struct {
 	TeamID    string `json:"ownerId"`
 	Type      string `json:"type"`
 	UpdatedAt int64  `json:"updatedAt"`
+
+	ProjectsMetadata []BlobStoreProjectMetadata `json:"projectsMetadata"`
+}
+
+// BlobStoreProjectMetadata describes a project connection as part of its Blob store.
+type BlobStoreProjectMetadata struct {
+	ConnectionID         string   `json:"id"`
+	EnvironmentVariables []string `json:"environmentVariables"`
 }
 
 type blobStoreResponse struct {
@@ -171,6 +179,10 @@ type BlobProjectConnection struct {
 	ProductionDeployment *BlobProjectConnectionDeployment `json:"productionDeployment"`
 	Project              BlobProject                      `json:"project"`
 	ProjectID            string                           `json:"projectId"`
+
+	// EnvironmentVariables holds the names of the environment variables the
+	// connection manages. It is nil, rather than empty, when they can't be read.
+	EnvironmentVariables []string `json:"-"`
 }
 
 type BlobProject struct {
@@ -194,7 +206,13 @@ type CreateBlobStoreConnectionRequest struct {
 	EnvVarPrefix string   `json:"envVarPrefix"`
 	ProjectID    string   `json:"projectId"`
 	TeamID       string   `json:"-"`
+	UseOIDC      bool     `json:"-"`
+	// SkipReadWriteToken leaves the static read-write token out of the project.
+	// The API includes the token when this is nil.
+	SkipReadWriteToken *bool `json:"skipReadWriteToken,omitempty"`
 }
+
+var blobOIDCHeaders = map[string]string{"x-vercel-use-oidc": "1"}
 
 func (c *Client) CreateBlobStoreConnection(ctx context.Context, request CreateBlobStoreConnectionRequest) (connection BlobProjectConnection, err error) {
 	url := fmt.Sprintf("%s/v1/storage/stores/%s/connections", c.baseURL, request.BlobStoreID)
@@ -206,22 +224,31 @@ func (c *Client) CreateBlobStoreConnection(ctx context.Context, request CreateBl
 		EnvVarEnvironments []string `json:"envVarEnvironments"`
 		EnvVarPrefix       string   `json:"envVarPrefix"`
 		ProjectID          string   `json:"projectId"`
+		SkipReadWriteToken *bool    `json:"skipReadWriteToken,omitempty"`
 	}{
 		EnvVarEnvironments: request.Environments,
 		EnvVarPrefix:       request.EnvVarPrefix,
 		ProjectID:          request.ProjectID,
+		SkipReadWriteToken: request.SkipReadWriteToken,
 	}))
 
+	var headers map[string]string
+	if request.UseOIDC {
+		headers = blobOIDCHeaders
+	}
+
 	tflog.Info(ctx, "creating blob store project connection", map[string]any{
-		"body": body,
-		"url":  url,
+		"body":     body,
+		"url":      url,
+		"use_oidc": request.UseOIDC,
 	})
 
 	err = c.doRequest(clientRequest{
-		ctx:    ctx,
-		method: "POST",
-		url:    url,
-		body:   body,
+		ctx:     ctx,
+		method:  "POST",
+		url:     url,
+		body:    body,
+		headers: headers,
 	}, nil)
 	if err != nil {
 		return connection, err
@@ -265,7 +292,34 @@ func (c *Client) ListBlobStoreConnections(ctx context.Context, storeID, teamID s
 		return nil, err
 	}
 
-	return response.Connections, nil
+	connections = response.Connections
+	if len(connections) == 0 {
+		return connections, nil
+	}
+
+	// Only the store lists the environment variables of its connections.
+	// Reading a store requires a user, while listing connections doesn't, so
+	// keep the connections readable for other credentials.
+	store, err := c.GetBlobStore(ctx, storeID, teamID)
+	if Forbidden(err) {
+		tflog.Warn(ctx, "not permitted to read the environment variables of blob store connections", map[string]any{
+			"store_id": storeID,
+		})
+		return connections, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range connections {
+		for _, metadata := range store.ProjectsMetadata {
+			if metadata.ConnectionID == connections[i].ID {
+				connections[i].EnvironmentVariables = metadata.EnvironmentVariables
+			}
+		}
+	}
+
+	return connections, nil
 }
 
 func (c *Client) GetBlobStoreConnection(ctx context.Context, storeID, connectionID, teamID string) (connection BlobProjectConnection, err error) {
@@ -293,9 +347,41 @@ type UpdateBlobStoreConnectionRequest struct {
 	Environments []string `json:"envVarEnvironments"`
 	EnvVarPrefix string   `json:"envVarPrefix"`
 	TeamID       string   `json:"-"`
+	// UpgradeToOIDC adds OIDC credentials to the connection. The API can't remove them again.
+	UpgradeToOIDC bool `json:"-"`
+	// SkipReadWriteToken removes the static read-write token from the project,
+	// or adds it when false. The API leaves the token as it is when this is nil.
+	SkipReadWriteToken *bool `json:"skipReadWriteToken,omitempty"`
+}
+
+func (c *Client) upgradeBlobStoreConnectionToOIDC(ctx context.Context, storeID, connectionID, teamID string) error {
+	url := fmt.Sprintf("%s/v1/storage/stores/%s/connections/%s/upgrade-to-oidc", c.baseURL, storeID, connectionID)
+	if c.TeamID(teamID) != "" {
+		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(teamID))
+	}
+
+	tflog.Info(ctx, "upgrading blob store project connection to OIDC", map[string]any{
+		"url": url,
+	})
+
+	return c.doRequest(clientRequest{
+		ctx:     ctx,
+		method:  "POST",
+		url:     url,
+		headers: blobOIDCHeaders,
+	}, nil)
 }
 
 func (c *Client) UpdateBlobStoreConnection(ctx context.Context, request UpdateBlobStoreConnectionRequest) (connection BlobProjectConnection, err error) {
+	// Upgrade first, so the project always has credentials when the same update
+	// removes the read-write token.
+	if request.UpgradeToOIDC {
+		err = c.upgradeBlobStoreConnectionToOIDC(ctx, request.BlobStoreID, request.ConnectionID, request.TeamID)
+		if err != nil {
+			return connection, err
+		}
+	}
+
 	url := fmt.Sprintf("%s/v1/storage/stores/%s/connections/%s", c.baseURL, request.BlobStoreID, request.ConnectionID)
 	if c.TeamID(request.TeamID) != "" {
 		url = fmt.Sprintf("%s?teamId=%s", url, c.TeamID(request.TeamID))
@@ -304,9 +390,11 @@ func (c *Client) UpdateBlobStoreConnection(ctx context.Context, request UpdateBl
 	body := string(mustMarshal(struct {
 		EnvVarEnvironments []string `json:"envVarEnvironments"`
 		EnvVarPrefix       string   `json:"envVarPrefix"`
+		SkipReadWriteToken *bool    `json:"skipReadWriteToken,omitempty"`
 	}{
 		EnvVarEnvironments: request.Environments,
 		EnvVarPrefix:       request.EnvVarPrefix,
+		SkipReadWriteToken: request.SkipReadWriteToken,
 	}))
 
 	tflog.Info(ctx, "updating blob store project connection", map[string]any{
@@ -319,12 +407,12 @@ func (c *Client) UpdateBlobStoreConnection(ctx context.Context, request UpdateBl
 		method: "PATCH",
 		url:    url,
 		body:   body,
-	}, &connection)
+	}, nil)
 	if err != nil {
 		return connection, err
 	}
 
-	return connection, nil
+	return c.GetBlobStoreConnection(ctx, request.BlobStoreID, request.ConnectionID, request.TeamID)
 }
 
 func (c *Client) DeleteBlobStoreConnection(ctx context.Context, storeID, connectionID, teamID string) error {

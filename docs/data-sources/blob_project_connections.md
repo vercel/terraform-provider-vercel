@@ -59,4 +59,4 @@ Read-Only:
 - `project_framework` (String) The framework configured for the connected Vercel project, if any.
 - `project_id` (String) The ID of the connected Vercel project.
 - `project_name` (String) The name of the connected Vercel project.
-- `read_write_token_env_var_name` (String) The generated environment variable name that contains the Blob read/write token.
+- `read_write_token_env_var_name` (String) The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token or its environment variables can't be read.
