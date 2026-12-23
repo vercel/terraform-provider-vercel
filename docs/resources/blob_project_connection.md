@@ -4,14 +4,17 @@ page_title: "vercel_blob_project_connection Resource - terraform-provider-vercel
 subcategory: ""
 description: |-
   Provides a project connection for a Vercel Blob store.
-  This resource links an existing Blob store to a project and manages the generated BLOB_READ_WRITE_TOKEN environment variable prefix and target environments.
+  This resource links an existing Blob store to a project and manages the credentials, prefix, and target environments of the generated environment variables.
+  We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issues and rotates short-lived OIDC tokens, so the project doesn't need the long-lived BLOB_READ_WRITE_TOKEN. To move an existing connection to OIDC, set oidc_enabled = true and redeploy the project. Once nothing uses the read-write token, set read_write_token_enabled = false.
 ---
 
 # vercel_blob_project_connection (Resource)
 
 Provides a project connection for a Vercel Blob store.
 
-This resource links an existing Blob store to a project and manages the generated `BLOB_READ_WRITE_TOKEN` environment variable prefix and target environments.
+This resource links an existing Blob store to a project and manages the credentials, prefix, and target environments of the generated environment variables.
+
+We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issues and rotates short-lived OIDC tokens, so the project doesn't need the long-lived `BLOB_READ_WRITE_TOKEN`. To move an existing connection to OIDC, set `oidc_enabled = true` and redeploy the project. Once nothing uses the read-write token, set `read_write_token_enabled = false`.
 
 ## Example Usage
 
@@ -28,6 +31,10 @@ resource "vercel_blob_project_connection" "example" {
   blob_store_id = vercel_blob_store.example.id
   project_id    = vercel_project.example.id
   environments  = ["preview", "production"]
+
+  # Authenticate with short-lived OIDC tokens instead of a long-lived read-write token.
+  oidc_enabled             = true
+  read_write_token_enabled = false
 }
 ```
 
@@ -43,12 +50,16 @@ resource "vercel_blob_project_connection" "example" {
 
 - `env_var_prefix` (String) The prefix used for the generated Blob environment variable names.
 - `environments` (Set of String) The environments in which the generated Blob environment variables should be created.
+- `oidc_enabled` (Boolean) Whether the project can authenticate to the Blob store with OIDC. Enabling this adds the store ID and webhook public key environment variables to the existing connection. Disabling it replaces the connection. New connections don't use OIDC unless this is `true`. When omitted, existing connections keep their current setting.
+- `read_write_token_enabled` (Boolean) Whether the project receives the store's long-lived read-write token. Can only be `false` when `oidc_enabled` is `true`. New connections include the token by default, unless the store's token is revoked. When omitted, existing connections keep their current setting.
 - `team_id` (String) The ID of the team that owns the Blob store and project. Required when configuring a team resource if a default team has not been set in the provider.
 
 ### Read-Only
 
 - `id` (String) The ID of the Blob store project connection.
-- `read_write_token_env_var_name` (String) The generated environment variable name that contains the Blob read/write token.
+- `read_write_token_env_var_name` (String) The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token.
+- `store_id_env_var_name` (String) The generated environment variable name that contains the Blob store ID. Null when OIDC is not enabled.
+- `webhook_public_key_env_var_name` (String) The generated environment variable name that contains the public key for verifying Blob webhooks. Null when OIDC is not enabled.
 
 ## Import
 

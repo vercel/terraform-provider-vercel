@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -16,6 +17,10 @@ const (
 	defaultBlobProjectConnectionEnvVarPrefix = "BLOB"
 	defaultBlobStoreAccess                   = "public"
 	defaultBlobStoreRegion                   = "iad1"
+
+	blobReadWriteTokenEnvVarSuffix   = "READ_WRITE_TOKEN"
+	blobStoreIDEnvVarSuffix          = "STORE_ID"
+	blobWebhookPublicKeyEnvVarSuffix = "WEBHOOK_PUBLIC_KEY"
 )
 
 var blobRegions = []string{
@@ -67,13 +72,17 @@ type BlobStoreListItem struct {
 }
 
 type BlobProjectConnectionModel struct {
-	BlobStoreID              types.String `tfsdk:"blob_store_id"`
-	Environments             types.Set    `tfsdk:"environments"`
-	EnvVarPrefix             types.String `tfsdk:"env_var_prefix"`
-	ID                       types.String `tfsdk:"id"`
-	ProjectID                types.String `tfsdk:"project_id"`
-	ReadWriteTokenEnvVarName types.String `tfsdk:"read_write_token_env_var_name"`
-	TeamID                   types.String `tfsdk:"team_id"`
+	BlobStoreID                types.String `tfsdk:"blob_store_id"`
+	Environments               types.Set    `tfsdk:"environments"`
+	EnvVarPrefix               types.String `tfsdk:"env_var_prefix"`
+	ID                         types.String `tfsdk:"id"`
+	OIDCEnabled                types.Bool   `tfsdk:"oidc_enabled"`
+	ProjectID                  types.String `tfsdk:"project_id"`
+	ReadWriteTokenEnabled      types.Bool   `tfsdk:"read_write_token_enabled"`
+	ReadWriteTokenEnvVarName   types.String `tfsdk:"read_write_token_env_var_name"`
+	StoreIDEnvVarName          types.String `tfsdk:"store_id_env_var_name"`
+	TeamID                     types.String `tfsdk:"team_id"`
+	WebhookPublicKeyEnvVarName types.String `tfsdk:"webhook_public_key_env_var_name"`
 }
 
 type BlobProjectConnectionListItem struct {
@@ -125,15 +134,22 @@ func blobProjectConnectionModelFromResponse(ctx context.Context, storeID, teamID
 
 	prefix := resolvedBlobProjectConnectionEnvVarPrefix(connection.EnvVarPrefix)
 
-	return BlobProjectConnectionModel{
-		BlobStoreID:              types.StringValue(storeID),
-		Environments:             environments,
-		EnvVarPrefix:             types.StringValue(prefix),
-		ID:                       types.StringValue(connection.ID),
-		ProjectID:                types.StringValue(connection.ProjectID),
-		ReadWriteTokenEnvVarName: types.StringValue(blobReadWriteTokenEnvVarName(prefix)),
-		TeamID:                   toTeamID(teamID),
-	}, nil
+	model := BlobProjectConnectionModel{
+		BlobStoreID:                types.StringValue(storeID),
+		Environments:               environments,
+		EnvVarPrefix:               types.StringValue(prefix),
+		ID:                         types.StringValue(connection.ID),
+		ProjectID:                  types.StringValue(connection.ProjectID),
+		ReadWriteTokenEnvVarName:   blobConnectionEnvVarName(connection, prefix, blobReadWriteTokenEnvVarSuffix),
+		StoreIDEnvVarName:          blobConnectionEnvVarName(connection, prefix, blobStoreIDEnvVarSuffix),
+		TeamID:                     toTeamID(teamID),
+		WebhookPublicKeyEnvVarName: blobConnectionEnvVarName(connection, prefix, blobWebhookPublicKeyEnvVarSuffix),
+	}
+	if connection.EnvironmentVariables != nil {
+		model.OIDCEnabled = types.BoolValue(!model.StoreIDEnvVarName.IsNull())
+		model.ReadWriteTokenEnabled = types.BoolValue(!model.ReadWriteTokenEnvVarName.IsNull())
+	}
+	return model, nil
 }
 
 func blobProjectConnectionListItemFromResponse(ctx context.Context, connection client.BlobProjectConnection) (BlobProjectConnectionListItem, diag.Diagnostics) {
@@ -144,6 +160,13 @@ func blobProjectConnectionListItemFromResponse(ctx context.Context, connection c
 
 	prefix := resolvedBlobProjectConnectionEnvVarPrefix(connection.EnvVarPrefix)
 
+	readWriteTokenEnvVarName := blobConnectionEnvVarName(connection, prefix, blobReadWriteTokenEnvVarSuffix)
+	if connection.EnvironmentVariables == nil {
+		// Connections include the token by default, so assume it when the
+		// credentials can't read the connection's environment variables.
+		readWriteTokenEnvVarName = types.StringValue(fmt.Sprintf("%s_%s", prefix, blobReadWriteTokenEnvVarSuffix))
+	}
+
 	return BlobProjectConnectionListItem{
 		Environments:             environments,
 		EnvVarPrefix:             types.StringValue(prefix),
@@ -153,7 +176,7 @@ func blobProjectConnectionListItemFromResponse(ctx context.Context, connection c
 		ProjectFramework:         stringPointerValue(connection.Project.Framework),
 		ProjectID:                types.StringValue(connection.ProjectID),
 		ProjectName:              types.StringValue(connection.Project.Name),
-		ReadWriteTokenEnvVarName: types.StringValue(blobReadWriteTokenEnvVarName(prefix)),
+		ReadWriteTokenEnvVarName: readWriteTokenEnvVarName,
 	}, nil
 }
 
@@ -172,8 +195,18 @@ func resolvedBlobProjectConnectionEnvVarPrefix(prefix *string) string {
 	return *prefix
 }
 
-func blobReadWriteTokenEnvVarName(prefix string) string {
-	return fmt.Sprintf("%s_READ_WRITE_TOKEN", prefix)
+// blobConnectionEnvVarName returns the name of the connection's environment
+// variable with the given suffix, or null when the connection doesn't have it.
+func blobConnectionEnvVarName(connection client.BlobProjectConnection, prefix, suffix string) types.String {
+	// The API can list the variables of a connection with the default prefix without that prefix.
+	exists := slices.ContainsFunc(connection.EnvironmentVariables, func(name string) bool {
+		return name == suffix || strings.HasSuffix(name, "_"+suffix)
+	})
+	if !exists {
+		return types.StringNull()
+	}
+
+	return types.StringValue(fmt.Sprintf("%s_%s", prefix, suffix))
 }
 
 func connectionProductionDeploymentID(deployment *client.BlobProjectConnectionDeployment) *string {

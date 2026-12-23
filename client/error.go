@@ -11,6 +11,13 @@ func NotFound(err error) bool {
 	return err != nil && errors.As(err, &apiErr) && apiErr.StatusCode == 404
 }
 
+// Forbidden detects if an error returned by the Vercel API was the result of the
+// credentials lacking permission for the request.
+func Forbidden(err error) bool {
+	var apiErr APIError
+	return err != nil && errors.As(err, &apiErr) && apiErr.StatusCode == 403
+}
+
 // MemberNotFound detects the "member_not_found" error returned when a team
 // member cannot be located yet. This is commonly transient immediately after a
 // member is invited, while the membership propagates.

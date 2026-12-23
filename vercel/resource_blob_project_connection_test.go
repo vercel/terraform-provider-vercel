@@ -63,6 +63,94 @@ func TestAcc_BlobProjectConnectionResource(t *testing.T) {
 	})
 }
 
+func TestAcc_BlobProjectConnectionResourceOIDC(t *testing.T) {
+	suffix := acctest.RandString(16)
+	storeName := fmt.Sprintf("test-acc-blob-%s", suffix)
+	projectName := fmt.Sprintf("test-acc-blob-project-%s", suffix)
+	resourceName := "vercel_blob_project_connection.test"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testCheckBlobProjectConnectionDeleted(testClient(t), resourceName, testTeam(t)),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(testAccBlobProjectConnectionResourceConfig(storeName, projectName)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "oidc_enabled", "false"),
+					resource.TestCheckResourceAttr(resourceName, "read_write_token_enabled", "true"),
+					resource.TestCheckNoResourceAttr(resourceName, "store_id_env_var_name"),
+					resource.TestCheckNoResourceAttr(resourceName, "webhook_public_key_env_var_name"),
+				),
+			},
+			{
+				Config: cfg(testAccBlobProjectConnectionResourceOIDCConfig(storeName, projectName, true, true)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "oidc_enabled", "true"),
+					resource.TestCheckResourceAttr(resourceName, "read_write_token_env_var_name", "BLOB_READ_WRITE_TOKEN"),
+					resource.TestCheckResourceAttr(resourceName, "store_id_env_var_name", "BLOB_STORE_ID"),
+					resource.TestCheckResourceAttr(resourceName, "webhook_public_key_env_var_name", "BLOB_WEBHOOK_PUBLIC_KEY"),
+				),
+			},
+			{
+				Config: cfg(testAccBlobProjectConnectionResourceOIDCConfig(storeName, projectName, true, false)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "read_write_token_enabled", "false"),
+					resource.TestCheckNoResourceAttr(resourceName, "read_write_token_env_var_name"),
+					resource.TestCheckResourceAttr(resourceName, "store_id_env_var_name", "BLOB_STORE_ID"),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+				ImportStateIdFunc: getBlobProjectConnectionImportID(resourceName),
+			},
+			{
+				Config: cfg(testAccBlobProjectConnectionResourceOIDCConfig(storeName, projectName, false, true)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "oidc_enabled", "false"),
+					resource.TestCheckResourceAttr(resourceName, "read_write_token_env_var_name", "BLOB_READ_WRITE_TOKEN"),
+					resource.TestCheckNoResourceAttr(resourceName, "store_id_env_var_name"),
+				),
+			},
+		},
+	})
+}
+
+func testAccBlobProjectConnectionResourceOIDCConfig(storeName, projectName string, oidcEnabled, readWriteTokenEnabled bool) string {
+	return fmt.Sprintf(`
+resource "vercel_blob_store" "test" {
+  name = "%s"
+}
+
+resource "vercel_project" "test" {
+  name = "%s"
+}
+
+resource "vercel_blob_project_connection" "test" {
+  blob_store_id            = vercel_blob_store.test.id
+  project_id               = vercel_project.test.id
+  oidc_enabled             = %t
+  read_write_token_enabled = %t
+}
+`, storeName, projectName, oidcEnabled, readWriteTokenEnabled)
+}
+
 func testAccBlobProjectConnectionResourceConfig(storeName, projectName string) string {
 	return fmt.Sprintf(`
 resource "vercel_blob_store" "test" {
