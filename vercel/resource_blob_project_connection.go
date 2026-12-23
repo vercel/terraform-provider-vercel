@@ -10,7 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -23,10 +22,9 @@ import (
 )
 
 var (
-	_ resource.Resource                   = &blobProjectConnectionResource{}
-	_ resource.ResourceWithConfigure      = &blobProjectConnectionResource{}
-	_ resource.ResourceWithImportState    = &blobProjectConnectionResource{}
-	_ resource.ResourceWithValidateConfig = &blobProjectConnectionResource{}
+	_ resource.Resource                = &blobProjectConnectionResource{}
+	_ resource.ResourceWithConfigure   = &blobProjectConnectionResource{}
+	_ resource.ResourceWithImportState = &blobProjectConnectionResource{}
 )
 
 func newBlobProjectConnectionResource() resource.Resource {
@@ -65,7 +63,7 @@ Provides a project connection for a Vercel Blob store.
 
 This resource links an existing Blob store to a project and manages the credentials, prefix, and target environments of the generated environment variables.
 
-We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issues and rotates short-lived OIDC tokens, so the project doesn't need the long-lived ` + "`BLOB_READ_WRITE_TOKEN`" + `. To move an existing connection to OIDC, set ` + "`oidc_enabled = true`" + ` and redeploy the project. Once nothing uses the read-write token, set ` + "`read_write_token_enabled = false`" + `.
+We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issues and rotates short-lived OIDC tokens, so the project doesn't need the long-lived ` + "`BLOB_READ_WRITE_TOKEN`" + `. To move an existing connection without downtime, set ` + "`auth_mode`" + ` to ` + "`both`" + ` and redeploy the project. Once nothing uses the read-write token, set it to ` + "`oidc`" + `.
 `,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -109,26 +107,23 @@ We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issue
 					setvalidator.ValueStringsAre(stringvalidator.OneOf("development", "preview", "production")),
 				},
 			},
-			"oidc_enabled": schema.BoolAttribute{
+			"auth_mode": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "Whether the project can authenticate to the Blob store with OIDC. Enabling this adds the store ID and webhook public key environment variables to the existing connection. Disabling it replaces the connection. New connections don't use OIDC unless this is `true`. When omitted, existing connections keep their current setting.",
-				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.UseNonNullStateForUnknown(),
-					boolplanmodifier.RequiresReplaceIf(
-						func(_ context.Context, req planmodifier.BoolRequest, resp *boolplanmodifier.RequiresReplaceIfFuncResponse) {
-							resp.RequiresReplace = req.StateValue.ValueBool() && !req.PlanValue.IsUnknown() && !req.PlanValue.ValueBool()
+				Description: "How the project authenticates to the Blob store. Must be one of `read_write_token` (a long-lived read-write token), `oidc` (short-lived OIDC tokens), or `both`. New connections use `read_write_token` by default. When omitted, existing connections keep their current mode. Changing from `oidc` or `both` to `read_write_token` replaces the connection.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseNonNullStateForUnknown(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = blobAuthModeUsesOIDC(req.StateValue) && req.PlanValue.ValueString() == blobAuthModeReadWriteToken
 						},
-						"Disabling OIDC replaces the connection.",
-						"Disabling OIDC replaces the connection.",
+						"Removing OIDC replaces the connection.",
+						"Removing OIDC replaces the connection.",
 					),
 				},
-			},
-			"read_write_token_enabled": schema.BoolAttribute{
-				Optional:      true,
-				Computed:      true,
-				Description:   "Whether the project receives the store's long-lived read-write token. Can only be `false` when `oidc_enabled` is `true`. New connections include the token by default, unless the store's token is revoked. When omitted, existing connections keep their current setting.",
-				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseNonNullStateForUnknown()},
+				Validators: []validator.String{
+					stringvalidator.OneOf(blobAuthModeReadWriteToken, blobAuthModeOIDC, blobAuthModeBoth),
+				},
 			},
 			"read_write_token_env_var_name": schema.StringAttribute{
 				Computed:    true,
@@ -136,54 +131,37 @@ We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issue
 			},
 			"store_id_env_var_name": schema.StringAttribute{
 				Computed:    true,
-				Description: "The generated environment variable name that contains the Blob store ID. Null when OIDC is not enabled.",
+				Description: "The generated environment variable name that contains the Blob store ID. Null when the connection doesn't use OIDC.",
 			},
 			"webhook_public_key_env_var_name": schema.StringAttribute{
 				Computed:    true,
-				Description: "The generated environment variable name that contains the public key for verifying Blob webhooks. Null when OIDC is not enabled.",
+				Description: "The generated environment variable name that contains the public key for verifying Blob webhooks. Null when the connection doesn't use OIDC.",
 			},
 		},
 	}
 }
 
-func (r *blobProjectConnectionResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config BlobProjectConnectionModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	disablesReadWriteToken := !config.ReadWriteTokenEnabled.IsNull() && !config.ReadWriteTokenEnabled.IsUnknown() && !config.ReadWriteTokenEnabled.ValueBool()
-	if disablesReadWriteToken && !config.OIDCEnabled.IsUnknown() && !config.OIDCEnabled.ValueBool() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("read_write_token_enabled"),
-			"Blob store project connection has no credentials",
-			"The project can't authenticate to the Blob store without a read-write token or OIDC. Set `oidc_enabled = true` to disable the read-write token.",
-		)
-	}
-}
-
-// skipBlobReadWriteToken converts a planned value to the API's inverted option,
-// which is nil when the API should decide.
-func skipBlobReadWriteToken(enabled types.Bool) *bool {
-	if enabled.IsNull() || enabled.IsUnknown() {
+// skipBlobReadWriteToken converts a configured mode to the API's option. It is
+// nil when the mode is omitted, so that the API keeps the current credentials
+// even if the state is out of date.
+func skipBlobReadWriteToken(configuredMode types.String) *bool {
+	if configuredMode.IsNull() || configuredMode.IsUnknown() {
 		return nil
 	}
 
-	skip := !enabled.ValueBool()
+	skip := !blobAuthModeUsesReadWriteToken(configuredMode)
 	return &skip
 }
 
-// plannedBlobConnectionEnvVars returns the environment variables a connection
-// has once the plan is applied, for when the API doesn't let us read them.
-// Omitted attributes are only unknown here when there is no prior value, so
-// they get the defaults of a new connection.
-func plannedBlobConnectionEnvVars(plan BlobProjectConnectionModel) []string {
-	names := []string{}
-	if plan.OIDCEnabled.ValueBool() {
+// blobAuthModeEnvVars returns the environment variables of a connection with
+// the given mode, for when the API doesn't let us read them. It is nil when the
+// mode isn't known either.
+func blobAuthModeEnvVars(mode types.String) []string {
+	var names []string
+	if blobAuthModeUsesOIDC(mode) {
 		names = append(names, blobStoreIDEnvVarSuffix, blobWebhookPublicKeyEnvVarSuffix)
 	}
-	if plan.ReadWriteTokenEnabled.IsNull() || plan.ReadWriteTokenEnabled.IsUnknown() || plan.ReadWriteTokenEnabled.ValueBool() {
+	if blobAuthModeUsesReadWriteToken(mode) {
 		names = append(names, blobReadWriteTokenEnvVarSuffix)
 	}
 	return names
@@ -192,11 +170,11 @@ func plannedBlobConnectionEnvVars(plan BlobProjectConnectionModel) []string {
 // validateBlobReadWriteTokenAdded reports a token the API silently left out,
 // which it does when the store's token is revoked.
 func validateBlobReadWriteTokenAdded(plan, result BlobProjectConnectionModel) (diags diag.Diagnostics) {
-	if plan.ReadWriteTokenEnabled.ValueBool() && !result.ReadWriteTokenEnabled.ValueBool() {
+	if blobAuthModeUsesReadWriteToken(plan.AuthMode) && !blobAuthModeUsesReadWriteToken(result.AuthMode) {
 		diags.AddAttributeError(
-			path.Root("read_write_token_enabled"),
+			path.Root("auth_mode"),
 			"Blob read-write token not added",
-			fmt.Sprintf("Vercel did not add a read-write token to the project connection %s %s. The token of the Blob store may be revoked. Restore it in the settings of the store, or remove `read_write_token_enabled`.", result.BlobStoreID.ValueString(), result.ID.ValueString()),
+			fmt.Sprintf("Vercel did not add a read-write token to the project connection %s %s. The token of the Blob store may be revoked. Restore it in the settings of the store, or set `auth_mode` to `oidc`.", result.BlobStoreID.ValueString(), result.ID.ValueString()),
 		)
 	}
 	return diags
@@ -223,9 +201,9 @@ func (r *blobProjectConnectionResource) Create(ctx context.Context, req resource
 		EnvVarPrefix: plan.EnvVarPrefix.ValueString(),
 		ProjectID:    plan.ProjectID.ValueString(),
 		TeamID:       plan.TeamID.ValueString(),
-		UseOIDC:      plan.OIDCEnabled.ValueBool(),
+		UseOIDC:      blobAuthModeUsesOIDC(plan.AuthMode),
 
-		SkipReadWriteToken: skipBlobReadWriteToken(plan.ReadWriteTokenEnabled),
+		SkipReadWriteToken: skipBlobReadWriteToken(plan.AuthMode),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError(
@@ -235,7 +213,11 @@ func (r *blobProjectConnectionResource) Create(ctx context.Context, req resource
 		return
 	}
 	if connection.EnvironmentVariables == nil {
-		connection.EnvironmentVariables = plannedBlobConnectionEnvVars(plan)
+		mode := plan.AuthMode
+		if mode.IsUnknown() {
+			mode = types.StringValue(blobAuthModeReadWriteToken)
+		}
+		connection.EnvironmentVariables = blobAuthModeEnvVars(mode)
 	}
 
 	resolvedTeamID := r.client.TeamID(plan.TeamID.ValueString())
@@ -285,8 +267,7 @@ func (r *blobProjectConnectionResource) Read(ctx context.Context, req resource.R
 	}
 
 	if connection.EnvironmentVariables == nil {
-		result.OIDCEnabled = state.OIDCEnabled
-		result.ReadWriteTokenEnabled = state.ReadWriteTokenEnabled
+		result.AuthMode = state.AuthMode
 		result.ReadWriteTokenEnvVarName = state.ReadWriteTokenEnvVarName
 		result.StoreIDEnvVarName = state.StoreIDEnvVarName
 		result.WebhookPublicKeyEnvVarName = state.WebhookPublicKeyEnvVarName
@@ -304,9 +285,11 @@ func (r *blobProjectConnectionResource) Read(ctx context.Context, req resource.R
 
 func (r *blobProjectConnectionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state BlobProjectConnectionModel
+	var configuredMode types.String
 	diags := req.Plan.Get(ctx, &plan)
 	resp.Diagnostics.Append(diags...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auth_mode"), &configuredMode)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -325,8 +308,8 @@ func (r *blobProjectConnectionResource) Update(ctx context.Context, req resource
 		EnvVarPrefix: plan.EnvVarPrefix.ValueString(),
 		TeamID:       plan.TeamID.ValueString(),
 
-		UpgradeToOIDC:      plan.OIDCEnabled.ValueBool() && !state.OIDCEnabled.ValueBool(),
-		SkipReadWriteToken: skipBlobReadWriteToken(plan.ReadWriteTokenEnabled),
+		UpgradeToOIDC:      blobAuthModeUsesOIDC(plan.AuthMode) && !blobAuthModeUsesOIDC(state.AuthMode),
+		SkipReadWriteToken: skipBlobReadWriteToken(configuredMode),
 	})
 	if client.NotFound(err) {
 		resp.State.RemoveResource(ctx)
@@ -340,7 +323,7 @@ func (r *blobProjectConnectionResource) Update(ctx context.Context, req resource
 		return
 	}
 	if connection.EnvironmentVariables == nil {
-		connection.EnvironmentVariables = plannedBlobConnectionEnvVars(plan)
+		connection.EnvironmentVariables = blobAuthModeEnvVars(plan.AuthMode)
 	}
 
 	resolvedTeamID := r.client.TeamID(plan.TeamID.ValueString())

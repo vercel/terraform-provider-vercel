@@ -18,6 +18,10 @@ const (
 	defaultBlobStoreAccess                   = "public"
 	defaultBlobStoreRegion                   = "iad1"
 
+	blobAuthModeReadWriteToken = "read_write_token"
+	blobAuthModeOIDC           = "oidc"
+	blobAuthModeBoth           = "both"
+
 	blobReadWriteTokenEnvVarSuffix   = "READ_WRITE_TOKEN"
 	blobStoreIDEnvVarSuffix          = "STORE_ID"
 	blobWebhookPublicKeyEnvVarSuffix = "WEBHOOK_PUBLIC_KEY"
@@ -72,13 +76,12 @@ type BlobStoreListItem struct {
 }
 
 type BlobProjectConnectionModel struct {
+	AuthMode                   types.String `tfsdk:"auth_mode"`
 	BlobStoreID                types.String `tfsdk:"blob_store_id"`
 	Environments               types.Set    `tfsdk:"environments"`
 	EnvVarPrefix               types.String `tfsdk:"env_var_prefix"`
 	ID                         types.String `tfsdk:"id"`
-	OIDCEnabled                types.Bool   `tfsdk:"oidc_enabled"`
 	ProjectID                  types.String `tfsdk:"project_id"`
-	ReadWriteTokenEnabled      types.Bool   `tfsdk:"read_write_token_enabled"`
 	ReadWriteTokenEnvVarName   types.String `tfsdk:"read_write_token_env_var_name"`
 	StoreIDEnvVarName          types.String `tfsdk:"store_id_env_var_name"`
 	TeamID                     types.String `tfsdk:"team_id"`
@@ -145,11 +148,26 @@ func blobProjectConnectionModelFromResponse(ctx context.Context, storeID, teamID
 		TeamID:                     toTeamID(teamID),
 		WebhookPublicKeyEnvVarName: blobConnectionEnvVarName(connection, prefix, blobWebhookPublicKeyEnvVarSuffix),
 	}
-	if connection.EnvironmentVariables != nil {
-		model.OIDCEnabled = types.BoolValue(!model.StoreIDEnvVarName.IsNull())
-		model.ReadWriteTokenEnabled = types.BoolValue(!model.ReadWriteTokenEnvVarName.IsNull())
+
+	hasOIDC := !model.StoreIDEnvVarName.IsNull()
+	hasReadWriteToken := !model.ReadWriteTokenEnvVarName.IsNull()
+	switch {
+	case hasOIDC && hasReadWriteToken:
+		model.AuthMode = types.StringValue(blobAuthModeBoth)
+	case hasOIDC:
+		model.AuthMode = types.StringValue(blobAuthModeOIDC)
+	case hasReadWriteToken:
+		model.AuthMode = types.StringValue(blobAuthModeReadWriteToken)
 	}
 	return model, nil
+}
+
+func blobAuthModeUsesOIDC(mode types.String) bool {
+	return mode.ValueString() == blobAuthModeOIDC || mode.ValueString() == blobAuthModeBoth
+}
+
+func blobAuthModeUsesReadWriteToken(mode types.String) bool {
+	return mode.ValueString() == blobAuthModeReadWriteToken || mode.ValueString() == blobAuthModeBoth
 }
 
 func blobProjectConnectionListItemFromResponse(ctx context.Context, connection client.BlobProjectConnection) (BlobProjectConnectionListItem, diag.Diagnostics) {

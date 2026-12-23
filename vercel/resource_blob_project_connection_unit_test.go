@@ -178,16 +178,21 @@ resource "vercel_blob_project_connection" "test" {
 `, attributes)
 }
 
-func checkBlobConnectionCredentials(prefix string, oidc, readWriteToken bool) tfresource.TestCheckFunc {
+func authModeConfig(mode string) string {
+	return blobConnectionTestConfig(fmt.Sprintf("auth_mode = %q", mode))
+}
+
+func checkBlobConnectionAuthMode(prefix, mode string) tfresource.TestCheckFunc {
 	name := func(attribute, suffix string, present bool) tfresource.TestCheckFunc {
 		if !present {
 			return tfresource.TestCheckNoResourceAttr(blobConnectionTestAddress, attribute)
 		}
 		return tfresource.TestCheckResourceAttr(blobConnectionTestAddress, attribute, prefix+suffix)
 	}
+	oidc := mode == "oidc" || mode == "both"
+	readWriteToken := mode == "read_write_token" || mode == "both"
 	return tfresource.ComposeAggregateTestCheckFunc(
-		tfresource.TestCheckResourceAttr(blobConnectionTestAddress, "oidc_enabled", fmt.Sprint(oidc)),
-		tfresource.TestCheckResourceAttr(blobConnectionTestAddress, "read_write_token_enabled", fmt.Sprint(readWriteToken)),
+		tfresource.TestCheckResourceAttr(blobConnectionTestAddress, "auth_mode", mode),
 		name("read_write_token_env_var_name", "_READ_WRITE_TOKEN", readWriteToken),
 		name("store_id_env_var_name", "_STORE_ID", oidc),
 		name("webhook_public_key_env_var_name", "_WEBHOOK_PUBLIC_KEY", oidc),
@@ -200,225 +205,223 @@ func expectBlobConnectionAction(action plancheck.ResourceActionType) tfresource.
 	}}
 }
 
-func TestBlobProjectConnectionMigratesToOIDC(t *testing.T) {
-	api, url := newBlobConnectionTestAPI(t)
-	oidcOnly := blobConnectionTestConfig("oidc_enabled = true\nread_write_token_enabled = false")
+func TestBlobProjectConnectionAuthModeCreate(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		config    string
+		wantWrite string
+		wantMode  string
+	}{
+		{name: "omitted", config: blobConnectionTestConfig(""), wantWrite: "create oidc=false skip=unset", wantMode: "read_write_token"},
+		{name: "read_write_token", config: authModeConfig("read_write_token"), wantWrite: "create oidc=false skip=false", wantMode: "read_write_token"},
+		{name: "oidc", config: authModeConfig("oidc"), wantWrite: "create oidc=true skip=true", wantMode: "oidc"},
+		{name: "both", config: authModeConfig("both"), wantWrite: "create oidc=true skip=false", wantMode: "both"},
+	} {
+		for _, storeForbidden := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/storeForbidden=%t", tt.name, storeForbidden), func(t *testing.T) {
+				api, url := newBlobConnectionTestAPI(t)
+				api.storeForbidden = storeForbidden
+				tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+					{
+						Config: tt.config,
+						Check: tfresource.ComposeAggregateTestCheckFunc(
+							api.checkWrites(tt.wantWrite),
+							checkBlobConnectionAuthMode("BLOB", tt.wantMode),
+						),
+					},
+					{
+						PreConfig:        api.set(func() { api.storeForbidden = false }),
+						Config:           tt.config,
+						ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
+						Check:            checkBlobConnectionAuthMode("BLOB", tt.wantMode),
+					},
+				}})
+			})
+		}
+	}
+}
 
+func TestBlobProjectConnectionAuthModeTransitions(t *testing.T) {
+	const update, replace = plancheck.ResourceActionUpdate, plancheck.ResourceActionReplace
+
+	for _, tt := range []struct {
+		from, to   string
+		wantAction plancheck.ResourceActionType
+		wantWrites []string
+	}{
+		{from: "read_write_token", to: "both", wantAction: update, wantWrites: []string{"upgrade", "update skip=false"}},
+		{from: "read_write_token", to: "oidc", wantAction: update, wantWrites: []string{"upgrade", "update skip=true"}},
+		{from: "both", to: "oidc", wantAction: update, wantWrites: []string{"update skip=true"}},
+		{from: "oidc", to: "both", wantAction: update, wantWrites: []string{"update skip=false"}},
+		{from: "both", to: "read_write_token", wantAction: replace, wantWrites: []string{"delete", "create oidc=false skip=false"}},
+		{from: "oidc", to: "read_write_token", wantAction: replace, wantWrites: []string{"delete", "create oidc=false skip=false"}},
+	} {
+		for _, storeForbidden := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s to %s/storeForbidden=%t", tt.from, tt.to, storeForbidden), func(t *testing.T) {
+				api, url := newBlobConnectionTestAPI(t)
+				api.storeForbidden = storeForbidden
+				tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+					{
+						Config: authModeConfig(tt.from),
+						Check:  func(_ *terraform.State) error { api.takeWrites(); return nil },
+					},
+					{
+						Config:           authModeConfig(tt.to),
+						ConfigPlanChecks: expectBlobConnectionAction(tt.wantAction),
+						Check: tfresource.ComposeAggregateTestCheckFunc(
+							api.checkWrites(tt.wantWrites...),
+							checkBlobConnectionAuthMode("BLOB", tt.to),
+						),
+					},
+					{
+						PreConfig:        api.set(func() { api.storeForbidden = false }),
+						Config:           authModeConfig(tt.to),
+						ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
+						Check:            checkBlobConnectionAuthMode("BLOB", tt.to),
+					},
+				}})
+			})
+		}
+	}
+}
+
+func TestBlobProjectConnectionAuthModeOmittedKeepsCredentials(t *testing.T) {
+	for _, mode := range []string{"read_write_token", "oidc", "both"} {
+		for _, storeForbidden := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/storeForbidden=%t", mode, storeForbidden), func(t *testing.T) {
+				api, url := newBlobConnectionTestAPI(t)
+				api.storeForbidden = storeForbidden
+				tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+					{
+						Config: authModeConfig(mode),
+						Check:  func(_ *terraform.State) error { api.takeWrites(); return nil },
+					},
+					{
+						Config:           blobConnectionTestConfig(""),
+						ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
+					},
+					{
+						Config: blobConnectionTestConfig(`env_var_prefix = "ASSETS"`),
+						Check: tfresource.ComposeAggregateTestCheckFunc(
+							api.checkWrites("update skip=unset"),
+							checkBlobConnectionAuthMode("ASSETS", mode),
+						),
+					},
+				}})
+			})
+		}
+	}
+}
+
+// Credentials that can't be read must stay unknown. Assuming the default would
+// add the read-write token to an OIDC-only project on the next update.
+func TestBlobProjectConnectionAuthModeUnknownNeverAddsToken(t *testing.T) {
+	api, url := newBlobConnectionTestAPI(t)
+	api.connected, api.connectionID, api.prefix = true, 1, "BLOB"
+	api.environments = []string{"preview", "production"}
+	api.oidc, api.storeForbidden = true, true
+
+	update := func(prefix string) tfresource.TestStep {
+		return tfresource.TestStep{
+			Config: blobConnectionTestConfig(fmt.Sprintf("env_var_prefix = %q", prefix)),
+			Check: tfresource.ComposeAggregateTestCheckFunc(
+				api.checkWrites("update skip=unset"),
+				tfresource.TestCheckNoResourceAttr(blobConnectionTestAddress, "auth_mode"),
+				tfresource.TestCheckNoResourceAttr(blobConnectionTestAddress, "read_write_token_env_var_name"),
+			),
+		}
+	}
 	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
 		{
-			Config: blobConnectionTestConfig(""),
-			Check: tfresource.ComposeAggregateTestCheckFunc(
-				api.checkWrites("create oidc=false skip=unset"),
-				checkBlobConnectionCredentials("BLOB", false, true),
-			),
+			Config: blobConnectionTestConfig(""), ResourceName: blobConnectionTestAddress,
+			ImportState: true, ImportStatePersist: true, ImportStateId: "team_test/store_test/spc_1",
+		},
+		update("FIRST"),
+		update("SECOND"),
+		{
+			PreConfig: api.set(func() { api.storeForbidden = false }),
+			Config:    blobConnectionTestConfig(`env_var_prefix = "SECOND"`),
+			Check:     checkBlobConnectionAuthMode("SECOND", "oidc"),
+		},
+	}})
+}
+
+func TestBlobProjectConnectionAuthModeImportAndDrift(t *testing.T) {
+	api, url := newBlobConnectionTestAPI(t)
+	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+		{
+			Config: authModeConfig("oidc"),
+			Check:  func(_ *terraform.State) error { api.takeWrites(); return nil },
 		},
 		{
-			Config:           blobConnectionTestConfig("oidc_enabled = true"),
-			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionUpdate),
-			Check: tfresource.ComposeAggregateTestCheckFunc(
-				api.checkWrites("upgrade", "update skip=false"),
-				checkBlobConnectionCredentials("BLOB", true, true),
-			),
-		},
-		{
-			Config:           oidcOnly,
-			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionUpdate),
-			Check: tfresource.ComposeAggregateTestCheckFunc(
-				api.checkWrites("update skip=true"),
-				checkBlobConnectionCredentials("BLOB", true, false),
-			),
-		},
-		{
-			Config: oidcOnly, ResourceName: blobConnectionTestAddress,
+			Config: authModeConfig("oidc"), ResourceName: blobConnectionTestAddress,
 			ImportState: true, ImportStateVerify: true, ImportStateId: "team_test/store_test/spc_1",
 		},
 		{
-			// Omitting the attributes keeps the credentials, including across other updates.
-			Config:           blobConnectionTestConfig(`env_var_prefix = "ASSETS"`),
-			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionUpdate),
-			Check: tfresource.ComposeAggregateTestCheckFunc(
-				api.checkWrites("update skip=true"),
-				checkBlobConnectionCredentials("ASSETS", true, false),
-			),
-		},
-		{
 			PreConfig:        api.set(func() { api.readWriteToken = true }),
-			Config:           oidcOnly,
+			Config:           authModeConfig("oidc"),
 			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionUpdate),
 			Check: tfresource.ComposeAggregateTestCheckFunc(
 				api.checkWrites("update skip=true"),
-				checkBlobConnectionCredentials("BLOB", true, false),
-			),
-		},
-		{
-			Config:           blobConnectionTestConfig("oidc_enabled = false"),
-			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionReplace),
-			Check: tfresource.ComposeAggregateTestCheckFunc(
-				api.checkWrites("delete", "create oidc=false skip=unset"),
-				checkBlobConnectionCredentials("BLOB", false, true),
+				checkBlobConnectionAuthMode("BLOB", "oidc"),
 			),
 		},
 	}})
 }
 
-func TestBlobProjectConnectionCreatesWithOIDC(t *testing.T) {
-	for _, tt := range []struct {
-		name           string
-		attributes     string
-		wantWrite      string
-		readWriteToken bool
-	}{
-		{name: "OIDC only", attributes: "oidc_enabled = true\nread_write_token_enabled = false", wantWrite: "create oidc=true skip=true"},
-		{name: "OIDC and default token", attributes: "oidc_enabled = true", wantWrite: "create oidc=true skip=unset", readWriteToken: true},
-		{name: "OIDC and explicit token", attributes: "oidc_enabled = true\nread_write_token_enabled = true", wantWrite: "create oidc=true skip=false", readWriteToken: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			api, url := newBlobConnectionTestAPI(t)
-			tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{{
-				Config: blobConnectionTestConfig(tt.attributes),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
-					api.checkWrites(tt.wantWrite),
-					checkBlobConnectionCredentials("BLOB", true, tt.readWriteToken),
-				),
-			}}})
-		})
-	}
-}
-
-func TestBlobProjectConnectionRequiresCredentials(t *testing.T) {
+func TestBlobProjectConnectionAuthModeRejectsOtherValues(t *testing.T) {
 	_, url := newBlobConnectionTestAPI(t)
-	wantError := regexp.MustCompile("connection has no credentials")
 	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
-		{Config: blobConnectionTestConfig("read_write_token_enabled = false"), ExpectError: wantError},
-		{Config: blobConnectionTestConfig("oidc_enabled = false\nread_write_token_enabled = false"), ExpectError: wantError},
+		{Config: authModeConfig("none"), ExpectError: regexp.MustCompile("auth_mode value must be one of")},
 	}})
 }
 
 func TestBlobProjectConnectionReportsRevokedToken(t *testing.T) {
-	api, url := newBlobConnectionTestAPI(t)
-	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
-		{Config: blobConnectionTestConfig("oidc_enabled = true")},
-		{
-			PreConfig:   api.set(func() { api.tokenRevoked, api.readWriteToken = true, false }),
-			Config:      blobConnectionTestConfig("oidc_enabled = true\nread_write_token_enabled = true"),
-			ExpectError: regexp.MustCompile("Blob read-write token not added"),
-		},
-		{
-			Config: blobConnectionTestConfig("oidc_enabled = true"),
-			Check:  checkBlobConnectionCredentials("BLOB", true, false),
-		},
-	}})
+	wantError := regexp.MustCompile("Blob read-write token not added")
+
+	t.Run("create", func(t *testing.T) {
+		api, url := newBlobConnectionTestAPI(t)
+		api.tokenRevoked = true
+		tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+			{Config: authModeConfig("both"), ExpectError: wantError},
+		}})
+	})
+
+	t.Run("oidc to both", func(t *testing.T) {
+		api, url := newBlobConnectionTestAPI(t)
+		tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+			{Config: authModeConfig("oidc")},
+			{
+				PreConfig:   api.set(func() { api.tokenRevoked = true }),
+				Config:      authModeConfig("both"),
+				ExpectError: wantError,
+			},
+			{
+				Config:           authModeConfig("oidc"),
+				ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
+				Check:            checkBlobConnectionAuthMode("BLOB", "oidc"),
+			},
+		}})
+	})
 }
 
-func TestBlobProjectConnectionReadableWithoutStoreAccess(t *testing.T) {
+func TestBlobProjectConnectionsDataSourceReadWriteTokenName(t *testing.T) {
 	api, url := newBlobConnectionTestAPI(t)
-	config := blobConnectionTestConfig("oidc_enabled = true\nread_write_token_enabled = false")
+	config := authModeConfig("oidc") + `
+data "vercel_blob_project_connections" "test" {
+  store_id   = "store_test"
+  depends_on = [vercel_blob_project_connection.test]
+}
+`
+	const dataSource, attribute = "data.vercel_blob_project_connections.test", "connections.0.read_write_token_env_var_name"
 	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
-		{Config: config},
+		{Config: config, Check: tfresource.TestCheckNoResourceAttr(dataSource, attribute)},
 		{
 			PreConfig: api.set(func() { api.storeForbidden = true }),
-			Config: config + `
-data "vercel_blob_project_connections" "test" {
-  store_id = "store_test"
-}
-`,
-			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
-			Check: tfresource.ComposeAggregateTestCheckFunc(
-				checkBlobConnectionCredentials("BLOB", true, false),
-				tfresource.TestCheckResourceAttr("data.vercel_blob_project_connections.test", "connections.0.read_write_token_env_var_name", "BLOB_READ_WRITE_TOKEN"),
-			),
-		},
-		{
-			PreConfig: api.set(func() { api.storeForbidden = false }),
-			Config: config + `
-data "vercel_blob_project_connections" "test" {
-  store_id = "store_test"
-}
-`,
-			Check: tfresource.TestCheckNoResourceAttr("data.vercel_blob_project_connections.test", "connections.0.read_write_token_env_var_name"),
+			Config:    config,
+			Check:     tfresource.TestCheckResourceAttr(dataSource, attribute, "BLOB_READ_WRITE_TOKEN"),
 		},
 	}})
-}
-
-func TestBlobProjectConnectionAppliesWithoutStoreAccess(t *testing.T) {
-	const (
-		oidcOnly      = "oidc_enabled = true\nread_write_token_enabled = false"
-		tokenExplicit = "read_write_token_enabled = true"
-		assetsPrefix  = "\nenv_var_prefix = \"ASSETS\""
-	)
-
-	for _, tt := range []struct {
-		name                              string
-		create, update                    string
-		createdOIDC, createdToken         bool
-		updatedOIDC, updatedToken         bool
-		wantCreateWrites, wantUpdateWrite []string
-	}{
-		{
-			name:   "defaults",
-			create: "", createdToken: true,
-			update: assetsPrefix, updatedToken: true,
-			wantCreateWrites: []string{"create oidc=false skip=unset"},
-			wantUpdateWrite:  []string{"update skip=false"},
-		},
-		{
-			name:   "explicit token",
-			create: tokenExplicit, createdToken: true,
-			update: tokenExplicit + assetsPrefix, updatedToken: true,
-			wantCreateWrites: []string{"create oidc=false skip=false"},
-			wantUpdateWrite:  []string{"update skip=false"},
-		},
-		{
-			name:   "OIDC only",
-			create: oidcOnly, createdOIDC: true,
-			update: oidcOnly + assetsPrefix, updatedOIDC: true,
-			wantCreateWrites: []string{"create oidc=true skip=true"},
-			wantUpdateWrite:  []string{"update skip=true"},
-		},
-		{
-			name:   "omitted attributes keep prior credentials",
-			create: oidcOnly, createdOIDC: true,
-			update: assetsPrefix, updatedOIDC: true,
-			wantCreateWrites: []string{"create oidc=true skip=true"},
-			wantUpdateWrite:  []string{"update skip=true"},
-		},
-		{
-			name:   "defaults to OIDC only",
-			create: "", createdToken: true,
-			update: oidcOnly + assetsPrefix, updatedOIDC: true,
-			wantCreateWrites: []string{"create oidc=false skip=unset"},
-			wantUpdateWrite:  []string{"upgrade", "update skip=true"},
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			api, url := newBlobConnectionTestAPI(t)
-			api.storeForbidden = true
-			tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
-				{
-					Config: blobConnectionTestConfig(tt.create),
-					Check: tfresource.ComposeAggregateTestCheckFunc(
-						api.checkWrites(tt.wantCreateWrites...),
-						checkBlobConnectionCredentials("BLOB", tt.createdOIDC, tt.createdToken),
-					),
-				},
-				{
-					Config:           blobConnectionTestConfig(tt.update),
-					ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionUpdate),
-					Check: tfresource.ComposeAggregateTestCheckFunc(
-						api.checkWrites(tt.wantUpdateWrite...),
-						checkBlobConnectionCredentials("ASSETS", tt.updatedOIDC, tt.updatedToken),
-					),
-				},
-				{
-					// The values saved without store access match what the API reports.
-					PreConfig:        api.set(func() { api.storeForbidden = false }),
-					Config:           blobConnectionTestConfig(tt.update),
-					ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
-					Check:            checkBlobConnectionCredentials("ASSETS", tt.updatedOIDC, tt.updatedToken),
-				},
-			}})
-		})
-	}
 }
 
 func TestBlobConnectionEnvVarName(t *testing.T) {

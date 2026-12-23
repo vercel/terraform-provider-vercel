@@ -12,6 +12,5 @@ resource "vercel_blob_project_connection" "example" {
   environments  = ["preview", "production"]
 
   # Authenticate with short-lived OIDC tokens instead of a long-lived read-write token.
-  oidc_enabled             = true
-  read_write_token_enabled = false
+  auth_mode = "oidc"
 }
