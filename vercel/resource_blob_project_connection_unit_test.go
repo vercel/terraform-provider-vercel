@@ -346,6 +346,34 @@ func TestBlobProjectConnectionAuthModeUnknownNeverAddsToken(t *testing.T) {
 	}})
 }
 
+func TestBlobProjectConnectionAuthModeUnknownToReadWriteTokenReplaces(t *testing.T) {
+	api, url := newBlobConnectionTestAPI(t)
+	api.connected, api.connectionID, api.prefix = true, 1, "BLOB"
+	api.environments = []string{"preview", "production"}
+	api.oidc, api.storeForbidden = true, true
+
+	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+		{
+			Config: blobConnectionTestConfig(""), ResourceName: blobConnectionTestAddress,
+			ImportState: true, ImportStatePersist: true, ImportStateId: "team_test/store_test/spc_1",
+		},
+		{
+			Config:           authModeConfig("read_write_token"),
+			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionReplace),
+			Check: tfresource.ComposeAggregateTestCheckFunc(
+				api.checkWrites("delete", "create oidc=false skip=false"),
+				checkBlobConnectionAuthMode("BLOB", "read_write_token"),
+			),
+		},
+		{
+			PreConfig:        api.set(func() { api.storeForbidden = false }),
+			Config:           authModeConfig("read_write_token"),
+			ConfigPlanChecks: expectBlobConnectionAction(plancheck.ResourceActionNoop),
+			Check:            checkBlobConnectionAuthMode("BLOB", "read_write_token"),
+		},
+	}})
+}
+
 func TestBlobProjectConnectionAuthModeImportAndDrift(t *testing.T) {
 	api, url := newBlobConnectionTestAPI(t)
 	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
@@ -379,6 +407,14 @@ func TestBlobProjectConnectionAuthModeRejectsOtherValues(t *testing.T) {
 func TestBlobProjectConnectionReportsRevokedToken(t *testing.T) {
 	wantError := regexp.MustCompile("Blob read-write token not added")
 
+	t.Run("create omitted", func(t *testing.T) {
+		api, url := newBlobConnectionTestAPI(t)
+		api.tokenRevoked = true
+		tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+			{Config: blobConnectionTestConfig(""), ExpectError: wantError},
+		}})
+	})
+
 	t.Run("create", func(t *testing.T) {
 		api, url := newBlobConnectionTestAPI(t)
 		api.tokenRevoked = true
@@ -406,22 +442,41 @@ func TestBlobProjectConnectionReportsRevokedToken(t *testing.T) {
 }
 
 func TestBlobProjectConnectionsDataSourceReadWriteTokenName(t *testing.T) {
-	api, url := newBlobConnectionTestAPI(t)
-	config := authModeConfig("oidc") + `
+	const dataSource, attribute = "data.vercel_blob_project_connections.test", "connections.0.read_write_token_env_var_name"
+	dataSourceConfig := func(mode string) string {
+		return authModeConfig(mode) + `
 data "vercel_blob_project_connections" "test" {
   store_id   = "store_test"
   depends_on = [vercel_blob_project_connection.test]
 }
 `
-	const dataSource, attribute = "data.vercel_blob_project_connections.test", "connections.0.read_write_token_env_var_name"
-	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
-		{Config: config, Check: tfresource.TestCheckNoResourceAttr(dataSource, attribute)},
-		{
-			PreConfig: api.set(func() { api.storeForbidden = true }),
-			Config:    config,
-			Check:     tfresource.TestCheckResourceAttr(dataSource, attribute, "BLOB_READ_WRITE_TOKEN"),
-		},
-	}})
+	}
+
+	t.Run("oidc", func(t *testing.T) {
+		api, url := newBlobConnectionTestAPI(t)
+		config := dataSourceConfig("oidc")
+		tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+			{Config: config, Check: tfresource.TestCheckNoResourceAttr(dataSource, attribute)},
+			{
+				PreConfig: api.set(func() { api.storeForbidden = true }),
+				Config:    config,
+				Check:     tfresource.TestCheckNoResourceAttr(dataSource, attribute),
+			},
+		}})
+	})
+
+	t.Run("read_write_token", func(t *testing.T) {
+		api, url := newBlobConnectionTestAPI(t)
+		config := dataSourceConfig("read_write_token")
+		tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: marketplaceTestProvider(url), Steps: []tfresource.TestStep{
+			{Config: config, Check: tfresource.TestCheckResourceAttr(dataSource, attribute, "BLOB_READ_WRITE_TOKEN")},
+			{
+				PreConfig: api.set(func() { api.storeForbidden = true }),
+				Config:    config,
+				Check:     tfresource.TestCheckNoResourceAttr(dataSource, attribute),
+			},
+		}})
+	})
 }
 
 func TestBlobConnectionEnvVarName(t *testing.T) {

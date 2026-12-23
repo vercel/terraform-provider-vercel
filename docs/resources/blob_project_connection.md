@@ -47,7 +47,7 @@ resource "vercel_blob_project_connection" "example" {
 
 ### Optional
 
-- `auth_mode` (String) How the project authenticates to the Blob store. Must be one of `read_write_token` (a long-lived read-write token), `oidc` (short-lived OIDC tokens), or `both`. New connections use `read_write_token` by default. When omitted, existing connections keep their current mode. Changing from `oidc` or `both` to `read_write_token` replaces the connection.
+- `auth_mode` (String) How the project authenticates to the Blob store. Must be one of `read_write_token` (a long-lived read-write token), `oidc` (short-lived OIDC tokens), or `both`. New connections use `read_write_token` by default. When omitted, existing connections keep their current mode. Changing to `read_write_token` from `oidc`, `both`, or an unknown mode replaces the connection.
 - `env_var_prefix` (String) The prefix used for the generated Blob environment variable names.
 - `environments` (Set of String) The environments in which the generated Blob environment variables should be created.
 - `team_id` (String) The ID of the team that owns the Blob store and project. Required when configuring a team resource if a default team has not been set in the provider.
@@ -55,9 +55,9 @@ resource "vercel_blob_project_connection" "example" {
 ### Read-Only
 
 - `id` (String) The ID of the Blob store project connection.
-- `read_write_token_env_var_name` (String) The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token.
-- `store_id_env_var_name` (String) The generated environment variable name that contains the Blob store ID. Null when the connection doesn't use OIDC.
-- `webhook_public_key_env_var_name` (String) The generated environment variable name that contains the public key for verifying Blob webhooks. Null when the connection doesn't use OIDC.
+- `read_write_token_env_var_name` (String) The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token or its environment variables can't be read.
+- `store_id_env_var_name` (String) The generated environment variable name that contains the Blob store ID. Null when the connection doesn't use OIDC or its environment variables can't be read.
+- `webhook_public_key_env_var_name` (String) The generated environment variable name that contains the public key for verifying Blob webhooks. Null when the connection doesn't use OIDC or its environment variables can't be read.
 
 ## Import
 

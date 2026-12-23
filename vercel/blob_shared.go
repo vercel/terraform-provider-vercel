@@ -178,13 +178,6 @@ func blobProjectConnectionListItemFromResponse(ctx context.Context, connection c
 
 	prefix := resolvedBlobProjectConnectionEnvVarPrefix(connection.EnvVarPrefix)
 
-	readWriteTokenEnvVarName := blobConnectionEnvVarName(connection, prefix, blobReadWriteTokenEnvVarSuffix)
-	if connection.EnvironmentVariables == nil {
-		// Connections include the token by default, so assume it when the
-		// credentials can't read the connection's environment variables.
-		readWriteTokenEnvVarName = types.StringValue(fmt.Sprintf("%s_%s", prefix, blobReadWriteTokenEnvVarSuffix))
-	}
-
 	return BlobProjectConnectionListItem{
 		Environments:             environments,
 		EnvVarPrefix:             types.StringValue(prefix),
@@ -194,7 +187,7 @@ func blobProjectConnectionListItemFromResponse(ctx context.Context, connection c
 		ProjectFramework:         stringPointerValue(connection.Project.Framework),
 		ProjectID:                types.StringValue(connection.ProjectID),
 		ProjectName:              types.StringValue(connection.Project.Name),
-		ReadWriteTokenEnvVarName: readWriteTokenEnvVarName,
+		ReadWriteTokenEnvVarName: blobConnectionEnvVarName(connection, prefix, blobReadWriteTokenEnvVarSuffix),
 	}, nil
 }
 

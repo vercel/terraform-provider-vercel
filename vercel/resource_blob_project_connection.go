@@ -110,15 +110,15 @@ We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issue
 			"auth_mode": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "How the project authenticates to the Blob store. Must be one of `read_write_token` (a long-lived read-write token), `oidc` (short-lived OIDC tokens), or `both`. New connections use `read_write_token` by default. When omitted, existing connections keep their current mode. Changing from `oidc` or `both` to `read_write_token` replaces the connection.",
+				Description: "How the project authenticates to the Blob store. Must be one of `read_write_token` (a long-lived read-write token), `oidc` (short-lived OIDC tokens), or `both`. New connections use `read_write_token` by default. When omitted, existing connections keep their current mode. Changing to `read_write_token` from `oidc`, `both`, or an unknown mode replaces the connection.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseNonNullStateForUnknown(),
 					stringplanmodifier.RequiresReplaceIf(
 						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-							resp.RequiresReplace = blobAuthModeUsesOIDC(req.StateValue) && req.PlanValue.ValueString() == blobAuthModeReadWriteToken
+							resp.RequiresReplace = (req.StateValue.IsNull() || blobAuthModeUsesOIDC(req.StateValue)) && req.PlanValue.ValueString() == blobAuthModeReadWriteToken
 						},
-						"Removing OIDC replaces the connection.",
-						"Removing OIDC replaces the connection.",
+						"Removing OIDC, or setting auth_mode to read_write_token when the current mode is unknown, replaces the connection.",
+						"Removing OIDC, or setting auth_mode to read_write_token when the current mode is unknown, replaces the connection.",
 					),
 				},
 				Validators: []validator.String{
@@ -127,15 +127,15 @@ We recommend OpenID Connect (OIDC) for projects that run on Vercel. Vercel issue
 			},
 			"read_write_token_env_var_name": schema.StringAttribute{
 				Computed:    true,
-				Description: "The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token.",
+				Description: "The generated environment variable name that contains the Blob read/write token. Null when the connection doesn't include the token or its environment variables can't be read.",
 			},
 			"store_id_env_var_name": schema.StringAttribute{
 				Computed:    true,
-				Description: "The generated environment variable name that contains the Blob store ID. Null when the connection doesn't use OIDC.",
+				Description: "The generated environment variable name that contains the Blob store ID. Null when the connection doesn't use OIDC or its environment variables can't be read.",
 			},
 			"webhook_public_key_env_var_name": schema.StringAttribute{
 				Computed:    true,
-				Description: "The generated environment variable name that contains the public key for verifying Blob webhooks. Null when the connection doesn't use OIDC.",
+				Description: "The generated environment variable name that contains the public key for verifying Blob webhooks. Null when the connection doesn't use OIDC or its environment variables can't be read.",
 			},
 		},
 	}
@@ -169,8 +169,8 @@ func blobAuthModeEnvVars(mode types.String) []string {
 
 // validateBlobReadWriteTokenAdded reports a token the API silently left out,
 // which it does when the store's token is revoked.
-func validateBlobReadWriteTokenAdded(plan, result BlobProjectConnectionModel) (diags diag.Diagnostics) {
-	if blobAuthModeUsesReadWriteToken(plan.AuthMode) && !blobAuthModeUsesReadWriteToken(result.AuthMode) {
+func validateBlobReadWriteTokenAdded(expectedMode types.String, result BlobProjectConnectionModel) (diags diag.Diagnostics) {
+	if blobAuthModeUsesReadWriteToken(expectedMode) && !blobAuthModeUsesReadWriteToken(result.AuthMode) {
 		diags.AddAttributeError(
 			path.Root("auth_mode"),
 			"Blob read-write token not added",
@@ -212,12 +212,12 @@ func (r *blobProjectConnectionResource) Create(ctx context.Context, req resource
 		)
 		return
 	}
+	expectedMode := plan.AuthMode
+	if expectedMode.IsNull() || expectedMode.IsUnknown() {
+		expectedMode = types.StringValue(blobAuthModeReadWriteToken)
+	}
 	if connection.EnvironmentVariables == nil {
-		mode := plan.AuthMode
-		if mode.IsUnknown() {
-			mode = types.StringValue(blobAuthModeReadWriteToken)
-		}
-		connection.EnvironmentVariables = blobAuthModeEnvVars(mode)
+		connection.EnvironmentVariables = blobAuthModeEnvVars(expectedMode)
 	}
 
 	resolvedTeamID := r.client.TeamID(plan.TeamID.ValueString())
@@ -235,7 +235,7 @@ func (r *blobProjectConnectionResource) Create(ctx context.Context, req resource
 
 	diags = resp.State.Set(ctx, result)
 	resp.Diagnostics.Append(diags...)
-	resp.Diagnostics.Append(validateBlobReadWriteTokenAdded(plan, result)...)
+	resp.Diagnostics.Append(validateBlobReadWriteTokenAdded(expectedMode, result)...)
 }
 
 func (r *blobProjectConnectionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -341,7 +341,7 @@ func (r *blobProjectConnectionResource) Update(ctx context.Context, req resource
 
 	diags = resp.State.Set(ctx, result)
 	resp.Diagnostics.Append(diags...)
-	resp.Diagnostics.Append(validateBlobReadWriteTokenAdded(plan, result)...)
+	resp.Diagnostics.Append(validateBlobReadWriteTokenAdded(plan.AuthMode, result)...)
 }
 
 func (r *blobProjectConnectionResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
